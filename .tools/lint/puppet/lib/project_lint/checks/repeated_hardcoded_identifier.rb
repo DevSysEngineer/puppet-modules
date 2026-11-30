@@ -105,9 +105,6 @@ module ProjectLint
 
       # Identify existing names and templates that observe the caller's variable scope.
       module Names
-        DYNAMIC_READS = %w[getvar defined template inline_template epp inline_epp].freeze
-        BUILTINS = %w[name title facts trusted server_facts environment].freeze
-
         def collect_names
           @names = Hash.new { |hash, scope| hash[scope] = [] }.compare_by_identity
           @enclosing = {}.compare_by_identity
@@ -119,12 +116,8 @@ module ProjectLint
         def record_names(node, parents)
           owners = parents.select { |parent| parent.equal?(ast.program) || RepeatedIdentifier.scope?(parent) }
           @enclosing[node] = owners.last if node.is_a?(Ast::M::LambdaExpression)
-          owners.each { |owner| @dynamic[owner] = true } if dynamic_read?(node)
+          owners.each { |owner| @dynamic[owner] = true } if Ast.dynamic_scope_read?(node)
           reserve_name(variable_name(node), owners)
-        end
-
-        def dynamic_read?(node)
-          DYNAMIC_READS.include?(RepeatedIdentifier.call_name(node))
         end
 
         def variable_name(node)
@@ -143,12 +136,14 @@ module ProjectLint
 
         def free_name(group)
           base = group.variable_name
-          reserved = visible_names(group.scope) + @qualified + BUILTINS + newly_introduced_names
+          reserved = visible_names(group.scope) + @qualified + newly_introduced_names
+          reserved << base if Ast.reserved_variable_name?(base)
           return base unless reserved.include?(base)
 
+          stem = Ast.variable_prefixes(group.scope).include?("#{base}_") ? base : "#{base}_"
           suffix = 2
-          suffix += 1 while reserved.include?("#{base}_#{suffix}")
-          "#{base}_#{suffix}"
+          suffix += 1 while reserved.include?("#{stem}#{suffix}")
+          "#{stem}#{suffix}"
         end
 
         def visible_names(scope)

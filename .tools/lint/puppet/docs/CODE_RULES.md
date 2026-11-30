@@ -43,6 +43,7 @@ De [linthandleiding](../README.md) beschrijft het gebruik, de installatie, de co
   - [Parameterblokken volledig uitlijnen](#parameterblokken-volledig-uitlijnen)
   - [Beveiligingsinstellingen met één waardekeuze modelleren](#beveiligingsinstellingen-met-één-waardekeuze-modelleren)
   - [Parameternamen op onderwerp kiezen](#parameternamen-op-onderwerp-kiezen)
+  - [Overbodige scopeprefix uit variabelenamen weglaten](#overbodige-scopeprefix-uit-variabelenamen-weglaten)
   - [Voorwaarden en validatie](#voorwaarden-en-validatie)
   - [De grootste verwerking vóór de korte afhandeling plaatsen](#de-grootste-verwerking-vóór-de-korte-afhandeling-plaatsen)
     - [Verdieping bij De grootste verwerking vóór de korte afhandeling plaatsen](#verdieping-bij-de-grootste-verwerking-vóór-de-korte-afhandeling-plaatsen)
@@ -1590,6 +1591,86 @@ Controleer naamvolgorde en test een cijfer aan het begin op iedere ondersteunde 
 
 Vergelijk de voorbeelden met de norm en voer de beschreven handmatige controles uit. Leg je bevindingen en eventuele functionele validatie vast in de wijzigingsreview volgens de [projectafspraken](../../../../TESTS.md#isolatie-en-bewijsvoering). De voorbeelden bewijzen op zichzelf geen host- of modulegedrag.
 
+### Overbodige scopeprefix uit variabelenamen weglaten
+
+**Norm**
+
+Geef een variabele binnen een class of defined type een naam die haar functie beschrijft. Laat de naam van de declaratie en de al zichtbare namespace weg als voorvoegsel.
+
+**Herkomst**
+
+Projectregel
+
+**Toepassingsgebied**
+
+Lokale toekenningen en parameters van classes en defined types. Bij `rabbitmq::management::binding` kan een lokale variabele die de titel van de beheeropdracht bewaart bijvoorbeeld `$admin_cli_exec` heten.
+
+**Automatische controle**
+
+`project_variable_prefix` meldt elke betrokken naam eenmaal, bij de parameter of de eerste toekenning. De check herkent ook toekenningen aan meerdere variabelen tegelijk.
+
+**Detectiegrenzen**
+
+Een prefix eindigt op een underscore. De check vergelijkt het laatste deel van de declaratienaam en de opeenvolgende namespaceonderdelen vanaf de modulenaam, verbonden met underscores. De langste overeenkomst telt. De analyse gebruikt de Puppet-code in het huidige manifest. Gelijkluidende namen in tekst, commentaar en zelfstandige scopes zijn afzonderlijk.
+
+**Meldingen en severity**
+
+Een `warning` noemt de variabele en de kortere naam. Bij een conflict of onzekere hernoeming geeft `[review]` de reden voor handmatige correctie.
+
+**Autofix**
+
+Voorwaardelijk. `--fix` verwijdert de prefix bij de toekenning en bij alle bijbehorende variabelereferenties, ook bij interpolatie en gebruik in een lambda die de variabele uit de declaratie leest. Een namespace in een expliciete verwijzing naar de eigen class blijft behouden.
+
+**Autofixvoorwaarden**
+
+De kortere naam moet geldig en vrij zijn. Als de naam opnieuw met een scopeprefix begint, kies je handmatig welke betekenis moet blijven. Een bestaande binding, een verwijzing die een andere waarde zou gaan lezen of twee variabelen met dezelfde voorgestelde naam vragen ook om review.
+
+Bij publieke parameters, zichtbare classovererving, een gekwalificeerde afnemer buiten de class of een mogelijke variabelelookup via een functie of template vraagt de check om handmatige correctie. De fixer controleert alle betrokken variabelereferenties voordat hij de eerste wijzigt.
+
+**Toegestane uitzonderingen**
+
+Behoud een bestaande publieke parameter of extern gebruikte classvariabele zolang afnemers de oude naam nodig hebben. Spreek een handmatige migratie af als die naam moet veranderen.
+
+**Suppressions**
+
+Het [suppressiebeleid](#alleen-toegestane-suppressions-gebruiken) verbiedt het onderdrukken van `project_variable_prefix`. Treft de fixer toch een door Puppet-lint genegeerde referentie aan, dan vraagt de hele variabele om handmatige correctie.
+
+**Onjuist voorbeeld**
+
+Fragment voor deze check.
+
+<!-- lint-example: project_variable_prefix warning -->
+```puppet
+class example {
+  $example_port = 8080
+  notice($example_port)
+}
+```
+
+**Correct voorbeeld**
+
+Fragment voor dezelfde check.
+
+<!-- lint-example: project_variable_prefix clean -->
+```puppet
+class example {
+  $port = 8080
+  notice($port)
+}
+```
+
+**Grensgevallen**
+
+Puppet vult `$name` en `$title` zelf in. Bij `$naemon_name` in `class naemon` vraagt de keuze dus om review. Gebruik rechtstreeks `$name` als je de classnaam bedoelt. Kies bijvoorbeeld `$service_name` als de variabele een servicenaam voorstelt. Een vrije `$naemon_key` kan in dezelfde run wel naar `$key`.
+
+**Handmatige review**
+
+Controleer voor een classvariabele ook afnemers in andere manifests, overervende classes en templates. Controleer bij een parameter de resourceaanroepen, Hiera en Puppet Strings. Een letterlijke resourcetitel behoudt zijn waarde wanneer alleen de variabelenaam verandert.
+
+**Verificatie**
+
+De [variabeletests](../tests/variable/prefix_test.rb) toetsen bindingen, verwijzingen en naamconflicten. De [CLI-tests](../tests/cli/variable_prefix_test.rb) controleren de geschreven bron en de exitstatus bij een gedeeltelijke correctie.
+
 ### Voorwaarden en validatie
 
 <!-- lint-rule-group -->
@@ -2558,7 +2639,7 @@ Resourcetitels, resource references en letterlijke tekst in expressies binnen to
 
 **Detectiegrenzen**
 
-De vergelijking is hoofdlettergevoelig. Letters en cijfers vormen één woord. Een losse letter levert te weinig informatie om een gedeelde naam af te leiden. Een afzonderlijk toegekende naam, een vergelijkingswaarde en een pakketnaam blijven als geheel herkenbaar. Dit geldt ook voor pakketnamen in lijsten die via lokale variabelen en `concat` naar een pakketdeclaratie, reference of installatieaanroep gaan. Classnamen, gekwalificeerde Puppet-symbolen, vaste modulebronnen, systeemcommando’s onder de standaard bin- en sbin-paden, template- en lookupsleutels, commandonamen, optieflags en shellvariabelen in letterlijke tekst verwijzen naar eigen interfaces. Een identifier als commandoargument blijft herkenbaar. Ze leveren geen bewijs dat een fragment dezelfde lokale naam aanduidt. Samengestelde namen worden afgeleid uit naam- of padtekst. Een zelfstandig gevonden identifier kan ook in een gewoon tekstbericht worden herkend. De check slaat generieke waarden zoals `true`, `false`, `simple`, `native` en `undef` over. Hashsleutels, datatypeargumenten, parameterdefaults, commentaar, heredocs en de expressies binnen interpolaties leveren geen bewijs voor herhaling.
+De vergelijking is hoofdlettergevoelig. Letters en cijfers vormen één woord. Een losse letter levert te weinig informatie om een gedeelde naam af te leiden. Een afzonderlijk toegekende naam, een vergelijkingswaarde en een pakketnaam blijven als geheel herkenbaar. Dit geldt ook voor pakketnamen in lijsten die via lokale variabelen en `concat` naar een pakketdeclaratie, reference of installatieaanroep gaan. Classnamen, gekwalificeerde Puppet-symbolen, vaste modulebronnen, systeemcommando’s onder de standaard bin- en sbin-paden, template- en lookupsleutels, commandonamen, optieflags en shellvariabelen in letterlijke tekst verwijzen naar eigen interfaces. Een identifier als commandoargument blijft herkenbaar. Ze leveren geen bewijs dat een fragment dezelfde lokale naam aanduidt. Samengestelde namen worden afgeleid uit naam- of padtekst. Een zelfstandig gevonden identifier kan ook in een gewoon tekstbericht worden herkend. Shellblokwoorden zoals `fi` en `done` begrenzen instructies. De check slaat deze woorden en generieke waarden zoals `true`, `false`, `simple`, `native` en `undef` over. Hashsleutels, datatypeargumenten, parameterdefaults, commentaar, heredocs en de expressies binnen interpolaties leveren geen bewijs voor herhaling.
 
 **Meldingen en severity**
 
@@ -2570,7 +2651,7 @@ Voorwaardelijk. Een volledige titel of waarde wordt een variabelereferentie. Een
 
 **Autofixvoorwaarden**
 
-De fix hergebruikt bij voorkeur een eerdere letterlijke toekenning die alle gebruiken bereikt. Een parameterdefault kan bij aanroep worden overschreven. Voor een nieuwe variabele gebruikt de fix een eenduidig resourcetype, vervolgens een betekenisvol attribuut en anders de genormaliseerde waarde zelf. Bij een bezette naam volgt een vrij numeriek achtervoegsel. De toekenning komt vóór het eerste betrokken statement met behoud van inspringing en aangrenzend commentaar. Escapes, meerregelige strings, onzekere plaatsing en gewijzigde tokens kunnen de correctie van de hele groep verhinderen. Bij overerving of dynamisch uitlezen van variabelen blijft een nieuwe declaratie achterwege.
+De fix hergebruikt bij voorkeur een eerdere letterlijke toekenning die alle gebruiken bereikt. Een parameterdefault kan bij aanroep worden overschreven. Voor een nieuwe variabele gebruikt de fix een eenduidig resourcetype, vervolgens een betekenisvol attribuut en anders de genormaliseerde waarde zelf. Een overbodige scopeprefix vervalt. Geeft het resterende deel een onbruikbare of gereserveerde naam, dan probeert de fix de waarde zelf en uiteindelijk `$identifier`. Bij een bezette naam volgt een vrij numeriek achtervoegsel. De toekenning komt vóór het eerste betrokken statement met behoud van inspringing en aangrenzend commentaar. Escapes, meerregelige strings, onzekere plaatsing en gewijzigde tokens kunnen de correctie van de hele groep verhinderen. Bij overerving of dynamisch uitlezen van variabelen blijft een nieuwe declaratie achterwege.
 
 **Toegestane uitzonderingen**
 

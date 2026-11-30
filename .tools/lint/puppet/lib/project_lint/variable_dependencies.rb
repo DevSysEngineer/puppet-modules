@@ -6,10 +6,17 @@ module ProjectLint
   # Resolve reads while respecting assignment targets and lambda-local names.
   module VariableDependencies
     def assignment_names(node)
-      return [] unless node.is_a?(Ast::M::AssignmentExpression)
-      return [] unless node.left_expr.is_a?(Ast::M::VariableExpression) || node.left_expr.is_a?(Ast::M::LiteralList)
+      assignment_variables(node).map { |variable| variable.expr.value }.uniq
+    end
 
-      ast.references(node.left_expr)
+    def assignment_variables(node)
+      return [] unless node.is_a?(Ast::M::AssignmentExpression)
+
+      case node.left_expr
+      when Ast::M::VariableExpression then [node.left_expr]
+      when Ast::M::LiteralList then ast.descendants(node.left_expr).grep(Ast::M::VariableExpression)
+      else []
+      end
     end
 
     # Lambda-local assignments and parameters shadow outer variables.

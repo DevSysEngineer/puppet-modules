@@ -26,7 +26,7 @@ class RepeatedIdentifierDetectionTest < Minitest::Test
   end
 
   def test_generic_values_flags_states_and_keys
-    values = %w[true false simple native undef yes no present].map { |word| "'#{word}'" }
+    values = %w[true false simple native undef yes no present then elif else fi do done esac].map { |word| "'#{word}'" }
     assert_clean_passes("notice([#{(values * 2).join(', ')}], true, false, undef)\n")
     assert_clean_passes("notice({'BindsTo' => 'mysql.service'}, {'BindsTo' => 'mysql.service'})\n")
   end

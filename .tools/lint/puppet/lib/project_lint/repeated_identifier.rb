@@ -9,7 +9,8 @@ module ProjectLint
     IDENTIFIER = /[a-zA-Z][a-zA-Z0-9]*(?:[-_][a-zA-Z0-9]+)*/.freeze
     WHOLE = /\A#{IDENTIFIER}\z/.freeze
     GENERIC = %w[true false undef simple native yes no on off none default present absent installed latest
-                 running stopped enabled disabled file directory link root full purged debug info warning error].freeze
+                 running stopped enabled disabled file directory link root full purged debug info warning error
+                 then elif else fi do done esac].freeze
     SCOPE_TYPES = [M::NamedDefinition, M::LambdaExpression, M::NodeDefinition].freeze
     EXCLUDED = [M::Parameter, M::HeredocExpression, M::TextExpression, M::TypeAlias, M::TypeDefinition].freeze
 
@@ -54,11 +55,30 @@ module ProjectLint
       end
 
       def variable_name
+        prefixes = Ast.variable_prefixes(scope)
+        [context_name, value.downcase.tr('-', '_')].compact.each do |candidate|
+          name = local_name(candidate, prefixes)
+          return name if name
+        end
+        'identifier'
+      end
+
+      def context_name
         exact = matches.map(&:segment).select { |part| part.value == value }
         roles = exact.filter_map(&:role).uniq
         return "#{roles.first}_name" if roles.one?
 
-        (attribute_name(exact) if roles.empty?) || value.downcase.tr('-', '_')
+        attribute_name(exact) if roles.empty?
+      end
+
+      def local_name(candidate, prefixes)
+        name = candidate
+        while (prefix = prefixes.find { |part| name.start_with?(part) })
+          name = name.delete_prefix(prefix)
+        end
+        return name if name == candidate
+
+        name if Puppet::Pops::Patterns::VAR_NAME.match?(name) && !Ast.reserved_variable_name?(name)
       end
 
       def attribute_name(exact)
@@ -154,7 +174,7 @@ module ProjectLint
       end
 
       def fixed_argument?(parent, child)
-        case RepeatedIdentifier.call_name(parent)
+        case Ast.call_name(parent)
         when 'sensitive', 'template', 'inline_template' then true
         when 'epp', 'inline_epp', 'lookup', 'getvar' then parent.arguments.first.equal?(child)
         end
@@ -178,7 +198,7 @@ module ProjectLint
         ast.resource_bodies('package').each { |_resource, body, _parents| visit(body.title) }
         visit_references(ast)
         ast.each_node(M::CallNamedFunctionExpression) do |call, _parents|
-          visit(call.arguments.first) if INSTALLERS.include?(RepeatedIdentifier.call_name(call))
+          visit(call.arguments.first) if INSTALLERS.include?(Ast.call_name(call))
         end
       end
 
@@ -230,16 +250,6 @@ module ProjectLint
 
     def self.scope?(node)
       SCOPE_TYPES.any? { |type| node.is_a?(type) }
-    end
-
-    def self.call_name(node)
-      case node
-      when M::CallMethodExpression then node.functor_expr.right_expr.value
-      when M::CallNamedFunctionExpression
-        target = node.functor_expr
-        target = target.left_expr if target.is_a?(M::AccessExpression)
-        target.value.delete_prefix('::') if target.is_a?(M::QualifiedName) || target.is_a?(M::QualifiedReference)
-      end
     end
 
     def binding(group)

@@ -9,6 +9,32 @@ module ProjectLint
     M = Puppet::Pops::Model
     attr_reader :program, :nodes
 
+    def self.call_name(node)
+      case node
+      when M::CallMethodExpression then node.functor_expr.right_expr.value
+      when M::CallNamedFunctionExpression
+        target = node.functor_expr
+        target = target.left_expr if target.is_a?(M::AccessExpression)
+        target.value.delete_prefix('::') if target.is_a?(M::QualifiedName) || target.is_a?(M::QualifiedReference)
+      end
+    end
+
+    def self.dynamic_scope_read?(node)
+      %w[getvar defined template inline_template epp inline_epp].include?(call_name(node))
+    end
+
+    def self.variable_prefixes(owner)
+      return [] unless owner.is_a?(M::HostClassDefinition) || owner.is_a?(M::ResourceTypeDefinition)
+
+      parts = owner.name.split('::')
+      names = parts.each_index.map { |index| parts.take(index + 1).join('_') } | [parts.last]
+      names.map { |part| "#{part}_" }.sort_by { |prefix| -prefix.length }
+    end
+
+    def self.reserved_variable_name?(name)
+      %w[name title facts trusted server_facts environment module_name caller_module_name].include?(name) || Puppet::Type.metaparam?(name.to_sym)
+    end
+
     def self.current
       lines = PuppetLint::Data.manifest_lines
       unless @lines.equal?(lines)
