@@ -5,6 +5,10 @@ on:
   push:
   merge_group:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -87,7 +91,7 @@ jobs:
       - name: Set up project tooling
         uses: ./.github/actions/setup-tooling
       - name: Check first-party Puppet syntax
-        run: bundle exec rake 'syntax:puppet[.tools/syntax/results/syntax-report.xml]'
+        run: bundle exec rake 'syntax:puppet[.tools/syntax/results/syntax-report.xml]' --jobs 2
       - name: Check for changes
         run: |
           source .tools/shared/ci/log.sh
@@ -330,7 +334,7 @@ jobs:
       - name: Set up project tooling
         uses: ./.github/actions/setup-tooling
       - name: Compile module catalogs
-        run: bundle exec rake 'catalog:compile[.tools/catalog/results/catalog-report.xml]'
+        run: bundle exec rake 'catalog:compile[.tools/catalog/results/catalog-report.xml]' --jobs 2
       - name: Check for changes
         run: |
           source .tools/shared/ci/log.sh

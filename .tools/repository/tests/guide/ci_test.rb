@@ -21,6 +21,23 @@ class GuideCiTest < Minitest::Test
     end
   end
 
+  def test_github_jobs_share_the_setup_action_from_the_checkout
+    configuration_with('jobs').fetch('jobs').each_value do |job|
+      assert_equal './global-modules/.github/actions/setup-tooling', job.fetch('steps')[1].fetch('uses')
+    end
+  end
+
+  def test_gitlab_jobs_share_the_bundle_cache_with_one_writer
+    gitlab = configuration_with('.check_setup')
+    cache = gitlab.dig('.check_setup', 'cache')
+    assert_equal ['vendor/bundle'], cache.fetch('paths')
+    assert_equal ['Gemfile.lock'], cache.dig('key', 'files')
+    assert_includes cache.dig('key', 'prefix'), '$RUBY_IMAGE_TAG'
+    assert_equal '$BUNDLE_CACHE_POLICY', cache.fetch('policy')
+    assert_equal 'pull', gitlab.dig('variables', 'BUNDLE_CACHE_POLICY')
+    assert_equal 'pull-push', gitlab.dig('puppet_secrets', 'variables', 'BUNDLE_CACHE_POLICY')
+  end
+
   def test_ci_jobs_invoke_the_documented_checks_and_report_conversion
     github = configuration_with('jobs').fetch('jobs')
     gitlab = configuration_with('.check_setup')

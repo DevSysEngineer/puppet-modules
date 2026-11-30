@@ -211,7 +211,7 @@ De CI van deze library voert acht controles in vijf kwaliteitsfases uit. Een vol
 | 04 | `tool_tests` | `Tool tests` | `[puppet_dependencies, puppet_lint, ruby_lint]` |
 | 05 | `puppet_catalog` | `Puppet catalogs` | `[tool_tests]` |
 
-De [workflow](../.github/workflows/checks.yml) voert bij `push`, `pull_request` en `merge_group` precies één projectbrede Puppet-secrets-scan uit, in `puppet_secrets`. De bestaande selectie van `rake secrets:puppet` blijft leidend, inclusief haar bewuste uitsluitingen; het modulepad breidt die selectie niet uit.
+De [workflow](../.github/workflows/checks.yml) voert bij `push`, `pull_request` en `merge_group` precies één projectbrede Puppet-secrets-scan uit, in `puppet_secrets`. Bij een nieuwe run voor dezelfde pull request annuleert GitHub de vorige run. Push- en merge-queue-runs krijgen ieder een eigen concurrencygroep. De bestaande selectie van `rake secrets:puppet` blijft leidend, inclusief haar bewuste uitsluitingen; het modulepad breidt die selectie niet uit.
 
 Een afgekeurde, onvolledige of overgeslagen eerste job blokkeert alle volgende fases. Een fout in metadata of syntax blokkeert fases 03–05; een fout in dependencies of een linter blokkeert tooltests en catalogi; mislukte tooltests blokkeren catalogi. Gebruik geen jobvoorwaarden of foutonderdrukking die deze grenzen omzeilen. Zie [GitHub-jobafhankelijkheden](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-jobs).
 
@@ -225,12 +225,12 @@ Synthetische tests van de scanner blijven onderdeel van de toolsuite. Zij contro
 | --- | --- | --- | --- |
 | `Puppet secrets` | `bundle exec rake secrets:puppet` | Geen | Veilige scanmetadata in het joblog |
 | `Puppet metadata` | `bundle exec project-tools-metadata --junit .tools/metadata/results/metadata-report.xml` met `PROJECT_METADATA_MODULES_PATH=.` | `Metadata-report` | `.tools/metadata/results/metadata-report.xml` |
-| `Puppet syntax` | `bundle exec rake 'syntax:puppet[.tools/syntax/results/syntax-report.xml]'` | `Syntax-report` | `.tools/syntax/results/syntax-report.xml` |
+| `Puppet syntax` | `bundle exec rake 'syntax:puppet[.tools/syntax/results/syntax-report.xml]' --jobs 2` | `Syntax-report` | `.tools/syntax/results/syntax-report.xml` |
 | `Puppet dependencies` | `bundle exec project-tools-dependencies --junit .tools/dependencies/results/project-tools-dependencies-report.xml` met het expliciete projectmodulepad | `Project-tools-dependencies-report` | `.tools/dependencies/results/project-tools-dependencies-report.xml` |
 | `Puppet lint` | Volledige lintscan met JUnit-omzetting volgens de workflow | `Puppet-lint-report` | `.tools/lint/puppet/results/puppet-lint-report.xml` |
 | `Ruby lint` | RuboCop met console en JUnit volgens de workflow | `Ruby-lint-report` | `.tools/lint/ruby/results/rubocop-report.xml` |
 | `Tool tests` | `MINITEST_REPORTERS_REPORTS_DIR=.tools/results/tests bundle exec rake test:tools --jobs 2` | `Test-results` | `.tools/results/tests/TEST-*.xml` |
-| `Puppet catalogs` | `bundle exec rake 'catalog:compile[.tools/catalog/results/catalog-report.xml]'` | `Catalog-report` | `.tools/catalog/results/catalog-report.xml` |
+| `Puppet catalogs` | `bundle exec rake 'catalog:compile[.tools/catalog/results/catalog-report.xml]' --jobs 2` | `Catalog-report` | `.tools/catalog/results/catalog-report.xml` |
 
 De metadatajob controleert zowel root- als modulemetadata, inclusief naamgeving en versieconsistentie. De syntaxjob gebruikt de [parsertaak](syntax/README.md#puppet-manifests-valideren); de catalogusjob ontdekt de [moduletests](catalog/README.md#tests-bij-een-module-plaatsen). Tooltests bewijzen gereedschapsgedrag en blijven afzonderlijk van compilatie met de echte moduleset. Iedere controle behoudt haar selectie, drempels, exitstatus en JUnit-formaat. Publiceer beschikbare rapporten ook na een gewone controlefout, zonder de oorspronkelijke fout te verbergen.
 
@@ -240,7 +240,7 @@ Puppet-lint schrijft onder `.tools/lint/puppet/results/`, Ruby-lint onder `.tool
 
 De scanner sluit de secrets-controle af met veilige metadata; de overige controles gebruiken de Bash-presentatie; iedere job voert daarna op het geslaagde pad rechtstreeks `git diff --quiet HEAD --` uit. Dit vindt wijzigingen die installatie of controles in gevolgde bestanden hebben achtergelaten ten opzichte van de uitgecheckte commit. Nieuwe, niet-gevolgde bestanden vallen erbuiten. De opdracht vergelijkt geen twee commits en vervangt de [voorwaardelijke lokale whitespacecontrole](../TESTS.md#controlevolgorde-en-verplichte-eindcontroles) niet. Voer deze CI-controle uit vanuit een schone checkout; lokale ontwikkelwijzigingen geven eveneens een verschil.
 
-De workflow gebruikt de nieuwste stabiele Ruby en installeert Bundler zonder versiepin. `BUNDLE_FROZEN=true` bewaakt de lockfile; `BUNDLE_IGNORE_CONFIG=1` voorkomt afhankelijkheid van persoonlijke Bundler-instellingen. Gems worden binnen de checkout geïnstalleerd via `BUNDLE_PATH=vendor/bundle`. De metadatajob stelt `PROJECT_METADATA_MODULES_PATH=.` in; de overige jobs hebben die instelling niet nodig. De jobs gebruiken Bash met `pipefail`, zodat ook de Puppet-lintaanroep met JUnit-omzetting zijn foutstatus behoudt. Beide linters controleren alleen; de workflow maakt geen commits en publiceert geen gem.
+De workflow gebruikt de nieuwste stabiele Ruby en installeert Bundler zonder versiepin. `BUNDLE_FROZEN=true` bewaakt de lockfile; `BUNDLE_IGNORE_CONFIG=1` voorkomt afhankelijkheid van persoonlijke Bundler-instellingen. De eerste geslaagde job vult bij een koude start de gemcache voor `vendor/bundle`. Jobs met dezelfde Linux-distributie, architectuur, Ruby-versie en lockfile kunnen de gems terugzetten. Iedere job voert ook bij een cachetreffer `bundle install` uit met de lockfile. De metadatajob stelt `PROJECT_METADATA_MODULES_PATH=.` in; de overige jobs hebben die instelling niet nodig. De jobs gebruiken Bash met `pipefail`, zodat ook de Puppet-lintaanroep met JUnit-omzetting zijn foutstatus behoudt. Beide linters controleren alleen; de workflow maakt geen commits en publiceert geen gem.
 
 De artifacts en het testoverzicht vereisen geen extra schrijfrechten op de repository; `contents: read` blijft voldoende. De samenvatting schrijft geen pull-requestcomments of afzonderlijke check runs. Gebruikt de repository verplichte statuschecks, selecteer dan alle toepasselijke zichtbare jobnamen uit de fasetabel, niet alleen `Puppet catalogs`. Een overgeslagen afhankelijke job kan anders als acceptabele status gelden; zie [vereiste statuschecks](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks). Controleer branch protection, rulesets en externe verwijzingen op de werkelijk gepubliceerde checknamen. Controleer na publicatie een volledige geslaagde run en een geïsoleerde synthetische fout, inclusief de geblokkeerde vervolgfases en artifacts. Voor afnemende projecten staat hieronder een [voorbeeld met dezelfde CLI](#controle-in-ci).
 
@@ -324,11 +324,13 @@ De twee volledige basisvoorbeelden hieronder horen bij eigen Puppet-modules met 
 
 Richt eerst de [eigen bundle](#installatie-in-je-project) en [Puppet-lintconfiguratie](lint/puppet/README.md#eigen-lintconfiguratie) in. Voor dit profiel selecteer je shared, secrets, metadata, dependencies, syntax en lint; Ruby-lint en Minitest zijn niet nodig. Selecteer daarnaast één runtime en haar vereiste ondersteunende gems volgens [runtimekeuze](#runtimekeuze-en-compatibiliteit). Haal `global-modules` recursief op, voer lokaal `bundle install` uit en leg de eigen Gemfile, lockfile en gekozen submodulerevisie vast. Iedere CI-job gebruikt diezelfde bundle met `BUNDLE_FROZEN=true`.
 
+Syntax met JUnit, cataloguscompilatie en eventuele eigen tooltests gebruiken in de voorbeelden maximaal twee workers per job. Twee beschikbare CPU-kernen kunnen tegelijk verschillende manifests, scenario’s of testgroepen verwerken. Vergelijk op dezelfde commit en hetzelfde runnertype de doorlooptijd met één en twee workers. Vergelijk koude en warme caches afzonderlijk en bekijk de installatietijd en de langste job per fase. Zie [parallelle tooltests](#parallelle-tooltests) voor de workerinstelling.
+
 Secrets, syntax en lint richten zich op de bestaande expliciete selectie eigen code en toepasselijke voorbeelden. Pas de voorbeeldpaden aan die selectie aan; deze inrichting vraagt geen uitbreiding naar imports. `--puppet` controleert uitsluitend Puppet-manifests en vervangt de algemene inspectie van YAML, templates of andere bronnen niet. `PROJECT_METADATA_MODULES_PATH=modules` en `PROJECT_METADATA_PREFIX=example` horen bij de eigen root- en modulemetadata en het eigen `VERSION`-bestand. Neem upstream-eigenaar, modulelocatie of versie niet blind over.
 
 `PROJECT_TOOLS_MODULEPATH` bepaalt de beschikbare modules voor dependencies en cataloguscompilatie, inclusief imports en de [modulepadvoorrang](catalog/README.md#modulepad-en-ontdekking). Dit pad bepaalt niet automatisch de secrets-bestandsselectie. De voorbeelden behouden hun bestaande volgorde `global-modules:modules`; zet eigen modules eerst wanneer die bewust voorrang moeten krijgen. Houd de volgorde consistent voor alle betrokken controles. Bewust niet gescande imports blijven buiten het bewijs van de Puppet-secretsjob; beoordeel hun herkomst en mogelijke diagnostiek afzonderlijk.
 
-Bewaar het GitHub-voorbeeld als `.github/workflows/checks.yml` en kies `env.PROJECT_REPORT_DIR`. Checkout, submodules, Ruby, Bundler, controlecommando’s en rapportuploads zijn inbegrepen. De normale `needs`-relaties verzorgen alle fasegrenzen. Laat een eigen `catalog:compile` uitsluitend de gedeelde runner aanroepen, zonder `catalog:secrets` of `rake secrets:puppet` als directe of indirecte prerequisite. Voor een lokale losse catalogusaanroep voer je zelf vooraf de toepasselijke controle uit.
+Bewaar het GitHub-voorbeeld als `.github/workflows/checks.yml` en kies `env.PROJECT_REPORT_DIR`. Na de recursieve checkout gebruikt iedere job de setup-action uit de vastgelegde revisie van `global-modules`. Die installeert Ruby en Bundler en gebruikt de lockfile van de consumer voor de gemcache. Deel die cache alleen met workflows die de geïnstalleerde dependencies mogen lezen. De normale `needs`-relaties verzorgen alle fasegrenzen. Laat een eigen `catalog:compile` uitsluitend de gedeelde runner aanroepen, zonder `catalog:secrets` of `rake secrets:puppet` als directe of indirecte prerequisite. Voor een lokale losse catalogusaanroep voer je zelf vooraf de toepasselijke controle uit.
 
 ```yaml
 name: Puppet checks
@@ -337,6 +339,10 @@ on:
   pull_request:
   push:
   merge_group:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -362,29 +368,8 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: ruby
-          bundler: none
-      - name: Install the latest stable Bundler
-        run: |
-          source global-modules/.tools/shared/ci/log.sh
-          ci_begin 'Install Bundler'
-          if gem install bundler; then
-              ci_end 0 PASSED complete
-          else
-              ci_end "$?" ERROR incomplete
-          fi
-      - name: Install the project bundle
-        run: |
-          source global-modules/.tools/shared/ci/log.sh
-          ci_begin 'Install locked bundle'
-          if bundle install; then
-              ci_end 0 PASSED complete
-          else
-              ci_end "$?" ERROR incomplete
-          fi
+      - name: Set up project tooling
+        uses: ./global-modules/.github/actions/setup-tooling
       - name: Reject hardcoded Puppet secrets
         run: bundle exec project-tools-secrets --puppet environments/ modules/
       - name: Check for changes without source output
@@ -403,29 +388,8 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: ruby
-          bundler: none
-      - name: Install the latest stable Bundler
-        run: |
-          source global-modules/.tools/shared/ci/log.sh
-          ci_begin 'Install Bundler'
-          if gem install bundler; then
-              ci_end 0 PASSED complete
-          else
-              ci_end "$?" ERROR incomplete
-          fi
-      - name: Install the project bundle
-        run: |
-          source global-modules/.tools/shared/ci/log.sh
-          ci_begin 'Install locked bundle'
-          if bundle install; then
-              ci_end 0 PASSED complete
-          else
-              ci_end "$?" ERROR incomplete
-          fi
+      - name: Set up project tooling
+        uses: ./global-modules/.github/actions/setup-tooling
       - name: Check project and module metadata
         run: bundle exec project-tools-metadata --junit "$PROJECT_REPORT_DIR/metadata-report.xml"
       - name: Check for changes
@@ -460,31 +424,10 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: ruby
-          bundler: none
-      - name: Install the latest stable Bundler
-        run: |
-          source global-modules/.tools/shared/ci/log.sh
-          ci_begin 'Install Bundler'
-          if gem install bundler; then
-              ci_end 0 PASSED complete
-          else
-              ci_end "$?" ERROR incomplete
-          fi
-      - name: Install the project bundle
-        run: |
-          source global-modules/.tools/shared/ci/log.sh
-          ci_begin 'Install locked bundle'
-          if bundle install; then
-              ci_end 0 PASSED complete
-          else
-              ci_end "$?" ERROR incomplete
-          fi
+      - name: Set up project tooling
+        uses: ./global-modules/.github/actions/setup-tooling
       - name: Check own Puppet syntax
-        run: bundle exec syntax-junit "$PROJECT_REPORT_DIR/syntax-report.xml" environments/production/manifests/site.pp modules/profile/manifests/init.pp
+        run: bundle exec syntax-junit --jobs 2 "$PROJECT_REPORT_DIR/syntax-report.xml" environments/production/manifests/site.pp modules/profile/manifests/init.pp
       - name: Check for changes
         run: |
           source global-modules/.tools/shared/ci/log.sh
@@ -517,29 +460,8 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: ruby
-          bundler: none
-      - name: Install the latest stable Bundler
-        run: |
-          source global-modules/.tools/shared/ci/log.sh
-          ci_begin 'Install Bundler'
-          if gem install bundler; then
-              ci_end 0 PASSED complete
-          else
-              ci_end "$?" ERROR incomplete
-          fi
-      - name: Install the project bundle
-        run: |
-          source global-modules/.tools/shared/ci/log.sh
-          ci_begin 'Install locked bundle'
-          if bundle install; then
-              ci_end 0 PASSED complete
-          else
-              ci_end "$?" ERROR incomplete
-          fi
+      - name: Set up project tooling
+        uses: ./global-modules/.github/actions/setup-tooling
       - name: Check Puppet module dependencies
         run: |
           export PROJECT_TOOLS_MODULEPATH="$GITHUB_WORKSPACE/global-modules:$GITHUB_WORKSPACE/modules"
@@ -584,29 +506,8 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: ruby
-          bundler: none
-      - name: Install the latest stable Bundler
-        run: |
-          source global-modules/.tools/shared/ci/log.sh
-          ci_begin 'Install Bundler'
-          if gem install bundler; then
-              ci_end 0 PASSED complete
-          else
-              ci_end "$?" ERROR incomplete
-          fi
-      - name: Install the project bundle
-        run: |
-          source global-modules/.tools/shared/ci/log.sh
-          ci_begin 'Install locked bundle'
-          if bundle install; then
-              ci_end 0 PASSED complete
-          else
-              ci_end "$?" ERROR incomplete
-          fi
+      - name: Set up project tooling
+        uses: ./global-modules/.github/actions/setup-tooling
       - name: Check own Puppet manifests
         run: |
           source global-modules/.tools/shared/ci/log.sh
@@ -666,33 +567,12 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: ruby
-          bundler: none
-      - name: Install the latest stable Bundler
-        run: |
-          source global-modules/.tools/shared/ci/log.sh
-          ci_begin 'Install Bundler'
-          if gem install bundler; then
-              ci_end 0 PASSED complete
-          else
-              ci_end "$?" ERROR incomplete
-          fi
-      - name: Install the project bundle
-        run: |
-          source global-modules/.tools/shared/ci/log.sh
-          ci_begin 'Install locked bundle'
-          if bundle install; then
-              ci_end 0 PASSED complete
-          else
-              ci_end "$?" ERROR incomplete
-          fi
+      - name: Set up project tooling
+        uses: ./global-modules/.github/actions/setup-tooling
       - name: Check own Puppet catalogs
         run: |
           export PROJECT_TOOLS_MODULEPATH="$GITHUB_WORKSPACE/global-modules:$GITHUB_WORKSPACE/modules"
-          bundle exec global-modules/.tools/catalog/bin/project-tools-catalog --junit "$PROJECT_REPORT_DIR/catalog-report.xml"
+          bundle exec global-modules/.tools/catalog/bin/project-tools-catalog --junit "$PROJECT_REPORT_DIR/catalog-report.xml" --jobs 2
       - name: Check for changes
         run: |
           source global-modules/.tools/shared/ci/log.sh
@@ -736,6 +616,12 @@ De [GitLab-testweergave](https://docs.gitlab.com/ci/testing/unit_test_reports/) 
 
 Voeg de onderstaande rapportmap en artifactinstellingen toe aan de bijbehorende configuratie in `.gitlab-ci.yml`. Voeg `PROJECT_REPORT_DIR` toe aan de bestaande `variables` en kies daar het eigen pad. Zo gebruiken de scripts en uploads dezelfde [CI/CD-variabele](https://docs.gitlab.com/ci/variables/where_variables_can_be_used/); alleen een `export` binnen het script stelt die variabele niet voor de artifactupload in. Dit voorbeeld gebruikt de vijf stages `secrets`, `basic_validation`, `static_checks`, `tool_tests` en `catalogs`, zonder `needs`. De lege stage `tool_tests` krijgt geen job en wordt niet getoond. Met `allow_failure: false` en `when: on_success` start iedere volgende aanwezige stage pas na succes van alle eerdere jobs. Gebruik een runner die deze image met Bash uitvoert; `set -eo pipefail` is een Bash-prerequisite. In bestaande jobs kun je alleen de artifactinstellingen overnemen en de eigen installatie en controlecommando’s behouden. Voeg bij eigen Ruby-code `ruby_lint` aan `static_checks` toe en bij een eigen toolsuite `tool_tests` aan de gelijknamige stage, met de gerichte taak en rapporten hierboven. Registreer ook dan hetzelfde rapport via `artifacts:paths` en `artifacts:reports:junit`, met `artifacts:when: always`.
 
+Het voorbeeld gebruikt Linux-runners met dezelfde architectuur en een gedeelde [GitLab-cache](https://docs.gitlab.com/ci/caching/). Kies een geteste Ruby-imagetag en pas de platformprefix aan je runners aan. De eerste job mag de geïnstalleerde gems opslaan. De volgende jobs downloaden ze en kunnen bij een lege cache zelf installeren.
+
+Op een vaste Docker-runner voor één vertrouwd project kan `image:pull_policy: if-not-present` het lokaal aanwezige Ruby-image hergebruiken. Houd bij gedeelde runners rekening met wie gecachte images mag gebruiken. Zie [GitLabs toelichting op de pull policy](https://docs.gitlab.com/runner/security/#usage-of-private-docker-images-with-if-not-present-pull-policy). Met `GIT_DEPTH: '1'` haalt de runner weinig geschiedenis op. Vergroot de diepte voor oudere retries of controles die eerdere commits vergelijken. Heeft het project ongebruikte submodules, beperk dan met [GIT_SUBMODULE_PATHS](https://docs.gitlab.com/ci/runners/configure_runners/#sync-or-exclude-specific-submodules-from-ci-jobs) de checkout tot alle imports die de controles nodig hebben.
+
+Met `interruptible: true` kan GitLab bij een nieuwere commit verouderde controles annuleren als automatische annulering is ingeschakeld. Alleen merge requests bouwen of met `workflow:auto_cancel:on_job_failure: all` lopende jobs bij de eerste fout stoppen, bespaart eveneens runnercapaciteit. Kies die opties als je pushcontroles of rapporten van nog lopende jobs kunt missen. Deze keuzes verkorten een volledig geslaagde run op zichzelf niet.
+
 ```yaml
 stages:
   - secrets
@@ -750,12 +636,22 @@ variables:
   BUNDLE_VERSION: system
   BUNDLE_FROZEN: 'true'
   BUNDLE_PATH: vendor/bundle
+  GIT_DEPTH: '1'
   GIT_SUBMODULE_STRATEGY: recursive
+  RUBY_IMAGE_TAG: '4.0.6'
+  BUNDLE_CACHE_POLICY: pull
 
 .check_setup:
   allow_failure: false
   when: on_success
-  image: ruby:latest
+  image: ruby:$RUBY_IMAGE_TAG
+  interruptible: true
+  cache:
+    key:
+      files: [Gemfile.lock]
+      prefix: linux-amd64-ruby-$RUBY_IMAGE_TAG
+    paths: [vendor/bundle]
+    policy: $BUNDLE_CACHE_POLICY
   before_script:
     - set -eo pipefail
     - source global-modules/.tools/shared/ci/log.sh
@@ -777,6 +673,8 @@ variables:
 puppet_secrets:
   extends: .check_setup
   stage: secrets
+  variables:
+    BUNDLE_CACHE_POLICY: pull-push
   script:
     - bundle exec project-tools-secrets --puppet environments/ modules/
     - git diff --quiet HEAD --
@@ -813,7 +711,7 @@ puppet_syntax:
   extends: .check_setup
   stage: basic_validation
   script:
-    - bundle exec syntax-junit "$PROJECT_REPORT_DIR/syntax-report.xml" environments/production/manifests/site.pp modules/profile/manifests/init.pp
+    - bundle exec syntax-junit --jobs 2 "$PROJECT_REPORT_DIR/syntax-report.xml" environments/production/manifests/site.pp modules/profile/manifests/init.pp
     - |
       ci_begin 'Checkout changes'
       if git diff --quiet HEAD --; then
@@ -915,7 +813,7 @@ puppet_catalog:
   stage: catalogs
   script:
     - export PROJECT_TOOLS_MODULEPATH="$CI_PROJECT_DIR/global-modules:$CI_PROJECT_DIR/modules"
-    - bundle exec global-modules/.tools/catalog/bin/project-tools-catalog --junit "$PROJECT_REPORT_DIR/catalog-report.xml"
+    - bundle exec global-modules/.tools/catalog/bin/project-tools-catalog --junit "$PROJECT_REPORT_DIR/catalog-report.xml" --jobs 2
     - |
       ci_begin 'Checkout changes'
       if git diff --quiet HEAD --; then

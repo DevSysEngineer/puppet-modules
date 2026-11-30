@@ -11,6 +11,9 @@ class ToolingWorkflowTest < Minitest::Test
     workflow = YAML.load_file(File.join(ROOT, '.github/workflows/checks.yml'))
     triggers = workflow.fetch('on') { workflow.fetch(true) }
     assert_equal %w[merge_group pull_request push], triggers.keys.sort
+    group = '${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}'
+    assert_equal group, workflow.dig('concurrency', 'group')
+    assert_equal true, workflow.dig('concurrency', 'cancel-in-progress')
   end
 
   def test_secret_job_is_mandatory_and_reports_no_source
@@ -49,7 +52,7 @@ class ToolingWorkflowTest < Minitest::Test
     steps = workflow.fetch('jobs').fetch('puppet_syntax').fetch('steps')
     upload, = reporting_steps(steps)
     report = upload.dig('with', 'path')
-    assert_includes steps.filter_map { |step| step['run'] }, "bundle exec rake 'syntax:puppet[#{report}]'"
+    assert_includes steps.filter_map { |step| step['run'] }, "bundle exec rake 'syntax:puppet[#{report}]' --jobs 2"
   end
 
   def test_catalog_job_explicitly_requests_the_published_report
@@ -57,7 +60,7 @@ class ToolingWorkflowTest < Minitest::Test
     steps = workflow.fetch('jobs').fetch('puppet_catalog').fetch('steps')
     upload, = reporting_steps(steps)
     report = upload.dig('with', 'path')
-    assert_includes steps.filter_map { |step| step['run'] }, "bundle exec rake 'catalog:compile[#{report}]'"
+    assert_includes steps.filter_map { |step| step['run'] }, "bundle exec rake 'catalog:compile[#{report}]' --jobs 2"
     assert_equal '${{ !cancelled() }}', upload.fetch('if')
   end
 
@@ -85,10 +88,19 @@ class ToolingWorkflowTest < Minitest::Test
   def test_composite_action_keeps_existing_installation_choices
     action = YAML.load_file(File.join(ROOT, '.github/actions/setup-tooling/action.yml'))
     assert_equal 'composite', action.dig('runs', 'using')
-    steps = action.dig('runs', 'steps')
-    assert_equal 'ruby/setup-ruby@v1', steps[0].fetch('uses')
-    assert_equal({ 'ruby-version' => 'ruby', 'bundler' => 'none' }, steps[0].fetch('with'))
-    assert_installation_steps(steps.drop(1))
+    ruby, bundler, platform, cache, install = action.dig('runs', 'steps')
+    assert_equal 'ruby/setup-ruby@v1', ruby.fetch('uses')
+    assert_equal({ 'ruby-version' => 'ruby', 'bundler' => 'none' }, ruby.fetch('with'))
+    assert_installation_steps([bundler, install])
+    refute install.key?('if')
+    assert_bundle_cache(platform, cache)
+  end
+
+  def assert_bundle_cache(platform, cache)
+    assert_equal 'platform', platform.fetch('id')
+    assert_equal 'actions/cache@v5', cache.fetch('uses')
+    assert_equal 'vendor/bundle', cache.dig('with', 'path')
+    assert_equal "gems-${{ steps.platform.outputs.key }}-${{ hashFiles('Gemfile.lock') }}", cache.dig('with', 'key')
   end
 
   def assert_installation_steps(steps)
