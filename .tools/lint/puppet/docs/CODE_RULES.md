@@ -63,6 +63,7 @@ De [linthandleiding](../README.md) beschrijft het gebruik, de installatie, de co
     - [Optionele packages activeren met realize](#optionele-packages-activeren-met-realize)
   - [Gedeelde voorwaarden om resources groeperen](#gedeelde-voorwaarden-om-resources-groeperen)
   - [Aanroepen en publieke interfaces](#aanroepen-en-publieke-interfaces)
+  - [Herhaalde identifiers lokaal benoemen](#herhaalde-identifiers-lokaal-benoemen)
   - [Herhaalde zuivere functieaanroepen lokaal hergebruiken](#herhaalde-zuivere-functieaanroepen-lokaal-hergebruiken)
   - [Alle verplichte argumenten doorgeven](#alle-verplichte-argumenten-doorgeven)
     - [Verdieping bij Alle verplichte argumenten doorgeven](#verdieping-bij-alle-verplichte-argumenten-doorgeven)
@@ -2536,6 +2537,82 @@ Volg alle afhankelijke verwerking en behoud iedere aanvullende lokale voorwaarde
 ### Aanroepen en publieke interfaces
 
 <!-- lint-rule-group -->
+
+### Herhaalde identifiers lokaal benoemen
+
+**Norm**
+
+Gebruik binnen één Puppet-scope een variabele als dezelfde hardcoded naam op meerdere plaatsen hetzelfde object aanduidt. Kies een naam die de rol van de variabele beschrijft.
+
+**Herkomst**
+
+Projectregel.
+
+**Toepassingsgebied**
+
+Resourcetitels, resource references en letterlijke tekst in expressies binnen topscope, classes, defined types, functies, nodes en lambda’s.
+
+**Automatische controle**
+
+`project_repeated_hardcoded_identifier` zoekt vanaf twee voorkomens van een naam. Een volledige naam begint met een ASCII-letter en kan een enkel woord zijn. In langere strings kan ook een samengestelde naam met een koppelteken of underscore de basis leveren. Punten, schuine strepen, koppeltekens en underscores kunnen een voor- of achtervoegsel begrenzen. Bij overlap krijgt de langste herhaalde naam voorrang.
+
+**Detectiegrenzen**
+
+De vergelijking is hoofdlettergevoelig. Letters en cijfers vormen één woord. Een losse letter levert te weinig informatie om een gedeelde naam af te leiden. Een afzonderlijk toegekende naam en een vergelijkingswaarde blijven als geheel herkenbaar. De check slaat generieke waarden zoals `true`, `false`, `simple`, `native` en `undef` over. Hashsleutels, datatypeargumenten, parameterdefaults, commentaar, heredocs en de expressies binnen interpolaties leveren geen bewijs voor herhaling.
+
+**Meldingen en severity**
+
+`Hardcoded identifier '{waarde}' is used multiple times within the same scope. Consider using a variable.` is één `warning` op het eerste voorkomen van de naam. De melding toont de gevonden identifier. Bij `--fail-on-warnings` kan een bestaande consumer daardoor een afkeuring krijgen.
+
+**Autofix**
+
+Voorwaardelijk. Een volledige titel of waarde wordt een variabelereferentie. Een naam binnen een langere string krijgt begrensde interpolatie zoals `"${package_name}.conf"`.
+
+**Autofixvoorwaarden**
+
+De fix hergebruikt bij voorkeur een eerdere letterlijke toekenning die alle gebruiken bereikt. Een parameterdefault kan bij aanroep worden overschreven. Voor een nieuwe variabele gebruikt de fix een eenduidig resourcetype, vervolgens een betekenisvol attribuut en anders de genormaliseerde waarde zelf. Bij een bezette naam volgt een vrij numeriek achtervoegsel. De toekenning komt vóór het eerste betrokken statement met behoud van inspringing en aangrenzend commentaar. Escapes, meerregelige strings, onzekere plaatsing en gewijzigde tokens kunnen de correctie van de hele groep verhinderen. Bij overerving of dynamisch uitlezen van variabelen blijft een nieuwe declaratie achterwege.
+
+**Toegestane uitzonderingen**
+
+Behoud afzonderlijke namen wanneer de waarden onafhankelijk beheerd worden. Controleer of twee resources ook na een toekomstige wijziging dezelfde naam moeten houden.
+
+**Suppressions**
+
+Volg het [suppressiebeleid](#alleen-toegestane-suppressions-gebruiken) voor handmatige afhandeling van de melding.
+
+**Onjuist voorbeeld**
+
+Fragment met een dubbele pakketnaam.
+
+<!-- lint-example: project_repeated_hardcoded_identifier warning -->
+```puppet
+package { 'example-worker': }
+notice('example-worker.conf')
+```
+
+**Correct voorbeeld**
+
+Fragment met een naam voor hetzelfde pakket en zijn configuratiebestand.
+
+<!-- lint-example: project_repeated_hardcoded_identifier clean -->
+```puppet
+$package_name = 'example-worker'
+
+package { $package_name: }
+notice("${package_name}.conf")
+```
+
+**Grensgevallen**
+
+`example-worker` en `example-workers` zijn verschillende namen. Twee verschillende classes kunnen elk een eigen `$package_name` hebben. Een toekenning in slechts één tak van een voorwaarde bewijst geen binding buiten die tak.
+
+**Handmatige review**
+
+Controleer de betekenis van de naam, de scope, eventuele variabeleoverschrijving en de uiteindelijke resourcetitels, relaties en geïnterpoleerde tekst.
+
+**Verificatie**
+
+De [detectietests](../tests/repeated_identifier/detection_test.rb) en [autofixtests](../tests/repeated_identifier/fix_test.rb) controleren grenzen, naamgeving, exacte uitvoer, parseracceptatie en idempotentie. De [CLI-test](../tests/cli/repeated_hardcoded_identifier_test.rb) en [consumertest](../tests/external/repeated_hardcoded_identifier_test.rb) gebruiken de native schrijfroute.
 
 ### Herhaalde zuivere functieaanroepen lokaal hergebruiken
 

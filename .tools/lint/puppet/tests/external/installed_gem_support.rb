@@ -28,7 +28,7 @@ module InstalledGemSupport
     write('Gemfile', <<~RUBY)
       source 'https://rubygems.org'
       #{runtime_dependency}
-      gem 'lint-project', '= 0.4.0', require: false
+      gem 'lint-project', '= 0.5.0', require: false
     RUBY
     run_success('bundle', 'install', '--local')
     run_success('bundle', 'info', '--path', 'lint-project')
