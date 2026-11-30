@@ -9,7 +9,7 @@ module ProjectLint
     IDENTIFIER = /[a-zA-Z][a-zA-Z0-9]*(?:[-_][a-zA-Z0-9]+)*/.freeze
     WHOLE = /\A#{IDENTIFIER}\z/.freeze
     GENERIC = %w[true false undef simple native yes no on off none default present absent installed latest
-                 running stopped enabled disabled file directory link root full].freeze
+                 running stopped enabled disabled file directory link root full purged debug info warning error].freeze
     SCOPE_TYPES = [M::NamedDefinition, M::LambdaExpression, M::NodeDefinition].freeze
     EXCLUDED = [M::Parameter, M::HeredocExpression, M::TextExpression, M::TypeAlias, M::TypeDefinition].freeze
 
@@ -17,6 +17,19 @@ module ProjectLint
     class Segment < Data.define(:node, :string, :parents, :scope, :role, :attribute)
       def value
         node.value
+      end
+
+      def external_name?(start, finish)
+        prefix = value.byteslice(0, start)
+        suffix = value.byteslice(finish..)
+        return true if prefix.match?(/(?:\$\{?|::\w*)\z/) || suffix.match?(/\A(?:\w*::|=)/)
+        return true if prefix.match?(%r{(?<![\w./-])/(?:usr/)?s?bin/\z}) || prefix.match?(/(?:\A|\s)--?[\w-]*\z/)
+
+        start.zero? && %w[command onlyif unless].include?(attribute) && first_fragment?
+      end
+
+      def first_fragment?
+        string.equal?(node) || string.segments.first.equal?(node)
       end
 
       def binding_name
@@ -29,7 +42,7 @@ module ProjectLint
       end
 
       def atomic_name?
-        WHOLE.match?(value) && (binding_name || parents.last.is_a?(M::ComparisonExpression))
+        role == 'package' || (WHOLE.match?(value) && (binding_name || parents.last.is_a?(M::ComparisonExpression)))
       end
     end
 
@@ -91,6 +104,8 @@ module ProjectLint
         text.scan(/[[:alnum:]]+/).uniq.each { |word| @words[word] << part }
         return [text] if part.string.equal?(part.node) && WHOLE.match?(text)
 
+        return [] if text.match?(/[[:space:]\\=]/)
+
         text.scan(/(?<![[:alnum:]-])#{IDENTIFIER}(?![[:alnum:]])/).grep(/[-_]/)
       end
 
@@ -106,6 +121,7 @@ module ProjectLint
       def unclaimed_matches(part, pattern)
         part.value.to_enum(:scan, pattern).filter_map do
           start, finish = Regexp.last_match.byteoffset(0)
+          next if part.external_name?(start, finish)
           next if @claimed[part].any? { |other| start < other.finish && other.start < finish }
 
           Match.new(part, start, finish)
@@ -113,9 +129,98 @@ module ProjectLint
       end
     end
 
+    # Distinguish data from Puppet symbol lookups and code belonging to another language.
+    module LiteralContext
+      private
+
+      def data_literal?(node, role)
+        role != 'class' && (role || node.is_a?(M::LiteralString))
+      end
+
+      def excluded?(node, parents)
+        return true if node.value.start_with?('puppet:///')
+
+        (parents + [node]).each_cons(2).any? { |parent, child| structural?(parent, child) }
+      end
+
+      def structural?(parent, child)
+        EXCLUDED.any? { |type| parent.is_a?(type) } || structural_key?(parent, child) ||
+          fixed_argument?(parent, child) || template_path?(parent, child)
+      end
+
+      def template_path?(parent, child)
+        parent.is_a?(M::AttributeOperation) && parent.attribute_name == 'template' &&
+          child.is_a?(M::LiteralString) && child.value.include?('/')
+      end
+
+      def fixed_argument?(parent, child)
+        case RepeatedIdentifier.call_name(parent)
+        when 'sensitive', 'template', 'inline_template' then true
+        when 'epp', 'inline_epp', 'lookup', 'getvar' then parent.arguments.first.equal?(child)
+        end
+      end
+
+      def structural_key?(parent, child)
+        (parent.is_a?(M::KeyedEntry) && parent.key.equal?(child)) ||
+          (parent.is_a?(M::AccessExpression) && !@resources.reference?(parent))
+      end
+    end
+
+    include LiteralContext
+
+    # Package lists can feed a declaration through a local variable or concat.
+    class PackageTitles
+      INSTALLERS = %w[ensure_packages stdlib::ensure_packages].freeze
+
+      def initialize(ast, resources)
+        @resources = resources
+        @nodes = {}.compare_by_identity
+        ast.resource_bodies('package').each { |_resource, body, _parents| visit(body.title) }
+        visit_references(ast)
+        ast.each_node(M::CallNamedFunctionExpression) do |call, _parents|
+          visit(call.arguments.first) if INSTALLERS.include?(RepeatedIdentifier.call_name(call))
+        end
+      end
+
+      def include?(node)
+        @nodes.key?(node)
+      end
+
+      private
+
+      def visit_references(ast)
+        ast.each_node(M::AccessExpression) do |node, _parents|
+          next unless @resources.reference?(node) && node.left_expr.value == 'package'
+
+          visit_all(node.keys)
+        end
+      end
+
+      def visit_all(nodes)
+        nodes.each { |node| visit(node) }
+      end
+
+      def visit(node)
+        return if node.nil? || include?(node)
+
+        @nodes[node] = true
+        visit_all(children(node))
+      end
+
+      def children(node)
+        case node
+        when M::VariableExpression then [@resources.local_value(node)]
+        when M::ParenthesizedExpression then [node.expr]
+        when M::LiteralList then node.values
+        else @resources.concat?(node) ? node.arguments : []
+        end
+      end
+    end
+
     def initialize(ast)
       @ast = ast
       @resources = ResourceValues.new(ast)
+      @package_titles = PackageTitles.new(ast, @resources)
       @segments = ast.nodes.filter_map { |node, parents| segment(node, parents) }
     end
 
@@ -165,8 +270,8 @@ module ProjectLint
       interpolated = parents.last.is_a?(M::ConcatenatedString)
       string = interpolated ? parents.last : node
       containers = interpolated ? parents[0...-1] : parents
-      role = resource_role(string, containers)
-      return unless role || node.is_a?(M::LiteralString)
+      role = @package_titles.include?(string) ? 'package' : resource_role(string, containers)
+      return unless data_literal?(node, role)
       return if excluded?(node, parents)
 
       attribute = containers.last
@@ -189,18 +294,6 @@ module ProjectLint
 
     def type_role(type)
       type.value.split('::').last
-    end
-
-    def excluded?(node, parents)
-      (parents + [node]).each_cons(2).any? do |parent, child|
-        EXCLUDED.any? { |type| parent.is_a?(type) } || structural_key?(parent, child) ||
-          RepeatedIdentifier.call_name(parent) == 'sensitive'
-      end
-    end
-
-    def structural_key?(parent, child)
-      (parent.is_a?(M::KeyedEntry) && parent.key.equal?(child)) ||
-        (parent.is_a?(M::AccessExpression) && !@resources.reference?(parent))
     end
 
     def available?(binding, use)

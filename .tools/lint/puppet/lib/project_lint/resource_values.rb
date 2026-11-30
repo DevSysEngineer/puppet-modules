@@ -50,14 +50,23 @@ module ProjectLint
       return names(local_value(node), seen + [node]) if node.is_a?(Ast::M::VariableExpression)
       return concatenated_names(node, seen) if concat?(node)
 
-      literal_names(node)
+      literal_names(node, seen)
     end
 
-    def literal_names(node)
+    def literal_names(node, seen = [])
       return unless node.is_a?(Ast::M::LiteralList)
 
+      values = node.values.map { |entry| string_value(entry, seen) }
+      values if values.none?(&:nil?)
+    end
+
+    def string_value(node, seen)
+      node = @source.unwrap(node)
+      return if node.nil? || seen.any? { |previous| previous.equal?(node) }
+      return string_value(local_value(node), seen + [node]) if node.is_a?(Ast::M::VariableExpression)
+
       value = @source.literal(node)&.first
-      value if value&.all?(String)
+      value if value.is_a?(String)
     end
 
     def concatenated_names(node, seen)

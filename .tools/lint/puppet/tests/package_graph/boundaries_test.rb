@@ -9,6 +9,17 @@ class PackageGraphBoundariesTest < Minitest::Test
   RULE = :project_exec_packages
   COMMAND = "exec { 'example': command => 'curl --version', require => Package['curl'] }"
 
+  def test_fixed_package_names_inside_lists_prove_installation_and_order
+    code = <<~PUPPET
+      $tool = 'curl'
+      $packages = [$tool, 'bash']
+      stdlib::ensure_packages($packages)
+      exec { 'probe': command => 'curl --version', require => Package[$packages] }
+    PUPPET
+    assert_clean_passes(code)
+    assert_equal [:warning], finding_kinds(code.sub("'curl'", '$unknown'))
+  end
+
   def test_unrelated_dynamic_notifications_do_not_invalidate_proven_order
     code = "stdlib::ensure_packages('curl'); #{COMMAND.sub(' }', ', notify => $notification }')}"
     assert_clean_passes(code)
