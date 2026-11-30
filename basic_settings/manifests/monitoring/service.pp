@@ -86,9 +86,14 @@ define basic_settings::monitoring::service (
     $sudoers_prefix = 'z'
   }
 
+  # Reuse the package titles in installation and dependency declarations.
+  $openitcockpit = 'openitcockpit'
+  $sudo_package = 'sudo'
+  $systemd_name = 'systemd'
+
   # Check if sudo package is not defined
-  if (!defined(Package['sudo'])) {
-    package { 'sudo':
+  if (!defined(Package[$sudo_package])) {
+    package { $sudo_package:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
@@ -96,9 +101,9 @@ define basic_settings::monitoring::service (
 
   # Do thing based on package
   case $package_correct {
-    'openitcockpit': {
+    $openitcockpit: {
       # Check whether the shared service executable is already managed.
-      $script_path = '/etc/openitcockpit-agent/plugins/check_systemd_service'
+      $script_path = "/etc/${openitcockpit}-agent/plugins/check_${systemd_name}_service"
       $script_exists = defined(File[$script_path])
 
       # Keep the monitoring executable outside the control of unprivileged users.
@@ -121,7 +126,7 @@ define basic_settings::monitoring::service (
       # Create monitoring service parts
       basic_settings::monitoring::service::part { $services_correct:
         ensure         => $ensure,
-        package        => 'openitcockpit',
+        package        => $openitcockpit,
         parent_force   => $parent_force,
         parent_name    => $name,
         script_path    => $script_path,
@@ -145,7 +150,7 @@ define basic_settings::monitoring::service (
   # Check if script path is not defined
   if (!$script_exists) {
     # Install the tools used by the shared systemd check.
-    $monitoring_packages = ['coreutils', 'dash', 'grep', 'mawk', 'sed', 'systemd']
+    $monitoring_packages = ['coreutils', 'dash', 'grep', 'mawk', 'sed', $systemd_name]
 
     stdlib::ensure_packages($monitoring_packages, {
       'ensure'          => 'installed',
@@ -164,15 +169,18 @@ define basic_settings::monitoring::service (
 
     # Create sudo
     if ($uid != 'root') {
+      # Use the same file titles when declaring and referencing managed files.
+      $monitoring_service = 'monitoring_service'
+
       # Normalize the resource title into a valid sudo command-alias identifier.
-      $sudo_cmnd = regsubst("monitoring_service_${name}", '[^A-Za-z0-9]', '_', 'G').upcase
-      file { "/etc/sudoers.d/${sudoers_prefix}25-monitoring_service_${name}":
+      $sudo_cmnd = regsubst("${monitoring_service}_${name}", '[^A-Za-z0-9]', '_', 'G').upcase
+      file { "/etc/sudoers.d/${sudoers_prefix}25-${monitoring_service}_${name}":
         ensure  => file,
         owner   => 'root',
         group   => $gid,
         mode    => '0440',
         content => "# Managed by puppet\nCmnd_Alias ${sudo_cmnd} = ${script_path} * \nDefaults!${sudo_cmnd} !mail_always\n${uid} ALL=(root) NOPASSWD: ${sudo_cmnd}\n", # lint:ignore:140chars
-        require => Package['sudo'],
+        require => Package[$sudo_package],
       }
     }
   }

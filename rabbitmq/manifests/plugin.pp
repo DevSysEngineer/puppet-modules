@@ -13,6 +13,9 @@
 define rabbitmq::plugin (
   Optional[Type] $notify_target = undef,
 ) {
+  # Build the related settings from their shared names.
+  $rabbitmq = 'rabbitmq'
+
   # Require the RabbitMQ parent before enabling broker plugins.
   if (defined(Class['rabbitmq'])) {
     # Escape the plugin name before building the enable command and guard.
@@ -21,28 +24,33 @@ define rabbitmq::plugin (
     # Escape the complete enable script before passing it to bash -c.
     $enable_script_shell = stdlib::shell_escape("(umask 133 && /usr/sbin/rabbitmq-plugins --quiet enable ${name_shell})")
 
+    # Share the names used by related resources and their dependencies.
+    $plugin = 'rabbitmq_plugin'
+    $enable_file_title = 'rabbitmq_plugin_enable'
+    $server_name = 'rabbitmq-server'
+
     # Setup the plugin
-    exec { "rabbitmq_plugin_${name}":
+    exec { "${plugin}_${name}":
       command => "/usr/bin/bash -c ${enable_script_shell}", # Important for rabbitmq to keep unmask 133
       unless  => "/usr/sbin/rabbitmq-plugins --quiet is_enabled ${name_shell}",
       notify  => $notify_target,
-      require => Package['rabbitmq-server'],
+      require => Package[$server_name],
     }
 
     # Create enabled plugins file
-    if (!defined(File['rabbitmq_plugin_enable'])) {
-      file { 'rabbitmq_plugin_enable':
+    if (!defined(File[$enable_file_title])) {
+      file { $enable_file_title:
         ensure  => file,
-        path    => '/etc/rabbitmq/enabled_plugins',
-        owner   => 'rabbitmq',
-        group   => 'rabbitmq',
+        path    => "/etc/${rabbitmq}/enabled_plugins",
+        owner   => $rabbitmq,
+        group   => $rabbitmq,
         mode    => '0600',
         replace => false,
-        notify  => Service['rabbitmq-server'],
-        require => Exec["rabbitmq_plugin_${name}"],
+        notify  => Service[$server_name],
+        require => Exec["${plugin}_${name}"],
       }
     }
   } else {
-    fail('The rabbitmq class must be included before using the rabbitmq::plugin defined type.')
+    fail("The ${rabbitmq} class must be included before using the rabbitmq::plugin defined type.")
   }
 }

@@ -2,21 +2,24 @@ class { 'mysql':
   automysqlbackup_password => Sensitive($facts['compile_test_password']),
 }
 
+# Share the names used by related resources and their dependencies.
+$app_name = 'app'
+
 # Create the database referenced by the grant below.
-mysql::database { 'app':
+mysql::database { $app_name:
   ensure => present,
 }
 
 # Create the account referenced by the grant below.
-mysql::user { 'app':
+mysql::user { $app_name:
   ensure   => present,
-  username => 'app',
+  username => $app_name,
   password => Sensitive($facts['compile_test_password']),
 }
 
 # Grant the synthetic account access to its database.
-mysql::grant { 'app':
+mysql::grant { $app_name:
   ensure   => present,
-  username => 'app',
-  database => 'app',
+  username => $app_name,
+  database => $app_name,
 }

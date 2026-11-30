@@ -131,7 +131,11 @@ define docker::nextcloud::occ (
         'command' => { 'arguments' => $command, 'json' => $command_json, 'path' => $json_path, 'returns' => $json_returns },
         'unless'  => { 'arguments' => $unless_correct, 'json' => $unless_json, 'path' => $json_path, 'returns' => $json_returns },
       }
-      $occ_prefix = ['php', 'occ', '--no-interaction', '--no-ansi']
+
+      # Use the same exec titles in refresh and ordering relationships.
+      $occ = 'occ'
+
+      $prefix = ['php', $occ, '--no-interaction', '--no-ansi']
 
       # Canonicalize object keys recursively while retaining JSON scalar types and array ordering.
       $compare_php = join([
@@ -178,7 +182,7 @@ define docker::nextcloud::occ (
           }.join(' ')
 
           # Capture OCC output before comparing it so a failed command cannot be hidden by the JSON parser.
-          $read_shell = concat($occ_prefix, $arguments_correct).map |$argument| {
+          $read_shell = concat($prefix, $arguments_correct).map |$argument| {
             # Unwrap only while preparing a Sensitive command.
             $argument_correct = $argument ? {
               Sensitive => $argument.unwrap,
@@ -207,7 +211,7 @@ define docker::nextcloud::occ (
           # Default callers keep the same OCC prefix and native exit-code semantics.
           $invocation = $arguments ? {
             undef   => undef,
-            default => concat($occ_prefix, $arguments),
+            default => concat($prefix, $arguments),
           }
         }
         $result + { $kind => $invocation }
@@ -240,7 +244,7 @@ define docker::nextcloud::occ (
       }
 
       # All OCC execution, including refresh events and read-only detectors, retains the installation guard.
-      docker::compose::exec { "docker_nextcloud_occ_${title}":
+      docker::compose::exec { "docker_nextcloud_${occ}_${title}":
         command        => $commands_correct['command'],
         compose_name   => $compose_name,
         container_name => 'nextcloud-aio-nextcloud',

@@ -13,8 +13,11 @@
 class proxmox () {
   # Platform detection is owned by basic_settings; dependent resources must not escape that contract.
   if (defined(Class['basic_settings'])) {
+    # Build the related settings from their shared names.
+    $bookworm = 'bookworm'
+
     case $basic_settings::os_name {
-      'bookworm': {
+      $bookworm: {
         # Select the mapped Proxmox kernel for the Bookworm installation path.
         $kernel = '6.2'
       }
@@ -26,8 +29,13 @@ class proxmox () {
 
     # Keep kernel-dependent resources within the supported platform path.
     if ($kernel) {
+      # Share the names used by related resources and their dependencies.
+      $grub2_common_package = 'grub2-common'
+      $update_grub_exec = 'proxmox_update_grub'
+      $ve_package = 'proxmox-ve'
+
       # GRUB refreshes require this package even when basic_settings does not manage the bootloader.
-      stdlib::ensure_packages(['grub2-common'], {
+      stdlib::ensure_packages([$grub2_common_package], {
         'ensure'          => 'installed',
         'install_options' => ['--no-install-recommends', '--no-install-suggests'],
       })
@@ -39,27 +47,27 @@ class proxmox () {
       }
 
       # Kernel activation is a manual maintenance action; installation continues without scheduling a reboot.
-      package { ['proxmox-ve', 'open-iscsi']:
+      package { [$ve_package, 'open-iscsi']:
         ensure          => installed,
         install_options => ['--no-install-recommends', '--no-install-suggests'],
         require         => Package["pve-kernel-${kernel}"],
       }
 
       # Regenerate GRUB when conflicting kernel packages are removed.
-      exec { 'proxmox_update_grub':
+      exec { $update_grub_exec:
         command     => '/usr/sbin/update-grub',
         refreshonly => true,
-        require     => Package['grub2-common', 'proxmox-ve'],
+        require     => Package[$grub2_common_package, $ve_package],
       }
 
       # Notify GRUB only after removing packages that conflict with the selected PVE kernel.
       package { ['linux-image*', 'os-prober']:
         ensure  => absent,
-        require => Package['proxmox-ve'],
-        notify  => Exec['proxmox_update_grub'],
+        require => Package[$ve_package],
+        notify  => Exec[$update_grub_exec],
       }
     } else {
-      fail('proxmox supports only Debian 12 (bookworm) with a selected PVE kernel.')
+      fail("proxmox supports only Debian 12 (${bookworm}) with a selected PVE kernel.")
     }
   } else {
     fail('proxmox requires the basic_settings class before selecting a kernel.')

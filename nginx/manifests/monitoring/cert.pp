@@ -19,7 +19,7 @@
 #
 # @example Monitor an explicitly managed vhost
 #   include nginx
-#   nginx::server { 'app': server_name => 'app.example.org', monitoring_cert => false }
+#   nginx::server { 'app': hostnames => 'app.example.org', monitoring_cert => false }
 #
 #   # Register the explicitly managed vhost against the shared certificate check.
 #   nginx::monitoring::cert { 'app/external':
@@ -89,6 +89,9 @@ define nginx::monitoring::cert (
       default => true,
     }
     if ($settings_valid) {
+      # Share the names used by related resources and their dependencies.
+      $check_name = 'nginx_cert'
+
       # Build target arguments only for active registrations.
       if ($active) {
         # Nginx name-token whitespace can be normalized; literal line breaks cannot pass through an INI command value.
@@ -116,7 +119,7 @@ define nginx::monitoring::cert (
         # A File is the normal contract; standalone callers can order their owner wrapper before this helper.
         $check_require = [
           File[$config_file],
-          Basic_settings::Monitoring::Custom['nginx_cert'],
+          Basic_settings::Monitoring::Custom[$check_name],
         ]
       } else {
         # Remove inactive registration without a command or certificate-file dependency.
@@ -137,7 +140,7 @@ define nginx::monitoring::cert (
         friendly      => $check_friendly,
         interval      => $interval,
         root_required => true,
-        script        => 'nginx_cert',
+        script        => $check_name,
         timeout       => $timeout,
         require       => $check_require,
       }

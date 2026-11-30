@@ -30,35 +30,50 @@ class basic_settings::packages::nvidia_dgx (
   String              $os_name,
   String              $os_parent,
 ) {
+  # Build the related settings from their shared names.
+  $arm64_architecture = 'arm64'
+  $noble_codename = 'noble'
+  $ubuntu = 'ubuntu'
+  $ubuntu_name = 'Ubuntu'
+
   # Keep the support decision here so direct helper calls cannot activate repositories for another platform.
-  $nvidia_dgx_allow = $os_parent == 'ubuntu' and $os_name == 'noble' and $facts['os']['name'] == 'Ubuntu'
-    and $facts['os']['release']['major'] == '24.04' and $facts['os']['architecture'] in ['aarch64', 'arm64']
+  $allow = $os_parent == $ubuntu and $os_name == $noble_codename and $facts['os']['name'] == $ubuntu_name
+    and $facts['os']['release']['major'] == '24.04' and $facts['os']['architecture'] in ['aarch64', $arm64_architecture]
 
   # Reject unsupported activation while allowing cleanup independently of platform support.
-  if (!$enable or $nvidia_dgx_allow) {
+  if (!$enable or $allow) {
+    # Share the names used by related resources and their dependencies.
+    $apt_name = 'apt'
+    $source_reload_exec = 'basic_settings_source_reload'
+    $cuda_compute_repo = 'cuda-compute-repo'
+    $cuda_debian_prod = 'cuda_debian_prod'
+    $dgx_debian_prod = 'dgx_debian_prod'
+    $apt_list_format = 'list'
+    $sources_name = 'sources'
+
     # APT owns the source directory and supplies the existing refresh command on either lifecycle path.
-    stdlib::ensure_packages('apt', {
+    stdlib::ensure_packages($apt_name, {
       'ensure'          => 'installed',
       'install_options' => ['--no-install-recommends', '--no-install-suggests'],
     })
 
     # Limit ownership to these repository definitions and signing keys.
     $keys = [
-      '/usr/share/keyrings/cuda_debian_prod.gpg',
-      '/usr/share/keyrings/dgx_debian_prod.gpg',
+      "/usr/share/keyrings/${cuda_debian_prod}.gpg",
+      "/usr/share/keyrings/${dgx_debian_prod}.gpg",
     ]
     $source_files = [
-      '/etc/apt/sources.list.d/cuda-compute-repo.list',
-      '/etc/apt/sources.list.d/cuda-compute-repo.sources',
-      '/etc/apt/sources.list.d/dgx.list',
-      '/etc/apt/sources.list.d/dgx.sources',
+      "/etc/${apt_name}/${sources_name}.${apt_list_format}.d/${cuda_compute_repo}.${apt_list_format}",
+      "/etc/${apt_name}/${sources_name}.${apt_list_format}.d/${cuda_compute_repo}.${sources_name}",
+      "/etc/${apt_name}/${sources_name}.${apt_list_format}.d/dgx.${apt_list_format}",
+      "/etc/${apt_name}/${sources_name}.${apt_list_format}.d/dgx.${sources_name}",
     ]
 
     # Enable only the mapped platform; false always removes this helper's files.
-    if ($enable and $nvidia_dgx_allow) {
+    if ($enable and $allow) {
       # Supply every external command used by the bootstrap, including tar's gzip subprocess and the POSIX shell.
       $repository_packages = [
-        'apt',
+        $apt_name,
         'ca-certificates',
         'coreutils',
         'curl',
@@ -77,7 +92,7 @@ class basic_settings::packages::nvidia_dgx (
         owner   => 'root',
         group   => 'root',
         mode    => '0755',
-        require => Package['apt'],
+        require => Package[$apt_name],
       }
 
       # Keep shell expansion literal until execution; stage both complete keys before replacing either destination.
@@ -116,16 +131,20 @@ class basic_settings::packages::nvidia_dgx (
         $MV -f -- "$TEMP_DIR/dgx.gpg" /usr/share/keyrings/dgx_debian_prod.gpg
         | BOOTSTRAP
       $bootstrap_shell = stdlib::shell_escape($bootstrap)
-      exec { 'package_nvidia_dgx_keys':
+
+      # Use the same exec titles in refresh and ordering relationships.
+      $package_nvidia_dgx_keys_exec = 'package_nvidia_dgx_keys'
+
+      exec { $package_nvidia_dgx_keys_exec:
         provider => shell,
         command  => "/bin/dash -c ${bootstrap_shell}",
-        unless   => 'test -s /usr/share/keyrings/cuda_debian_prod.gpg && test -s /usr/share/keyrings/dgx_debian_prod.gpg',
+        unless   => "test -s /usr/share/keyrings/${cuda_debian_prod}.gpg && test -s /usr/share/keyrings/${dgx_debian_prod}.gpg",
         path     => ['/usr/bin', '/bin'],
         require  => [
           Package[$repository_packages],
           File['/usr/share/keyrings'],
         ],
-        notify   => Exec['basic_settings_source_reload'],
+        notify   => Exec[$source_reload_exec],
       }
 
       # Public signing keys need mode 0644 for APT; a management header would corrupt their binary format.
@@ -135,37 +154,37 @@ class basic_settings::packages::nvidia_dgx (
         owner   => 'root',
         group   => 'root',
         mode    => '0644',
-        require => Exec['package_nvidia_dgx_keys'],
-        notify  => Exec['basic_settings_source_reload'],
+        require => Exec[$package_nvidia_dgx_keys_exec],
+        notify  => Exec[$source_reload_exec],
       }
 
       # Use only the explicit Noble ARM64 mapping; CUDA names that architecture sbsa.
-      $dgx_url = 'https://repo.download.nvidia.com/baseos/ubuntu/noble/arm64/'
+      $dgx_url = "https://repo.download.nvidia.com/baseos/${ubuntu}/${noble_codename}/${arm64_architecture}/"
       $cuda_url = 'https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/sbsa/'
 
       # Generate both source formats directly and remove only this helper's alternative filenames.
       if ($deb_version == '822') {
         # deb822 keeps CUDA's flat suite and omits Components.
-        $extension = 'sources'
-        $alternative = 'list'
-        $dgx_content = "# Managed by puppet\nTypes: deb\nURIs: ${dgx_url}\nSuites: noble noble-updates\nComponents: common dgx\nSigned-By: /usr/share/keyrings/dgx_debian_prod.gpg\n" # lint:ignore:140chars
-        $cuda_content = "# Managed by puppet\nTypes: deb\nURIs: ${cuda_url}\nSuites: /\nSigned-By: /usr/share/keyrings/cuda_debian_prod.gpg\n" # lint:ignore:140chars
+        $extension = $sources_name
+        $alternative = $apt_list_format
+        $dgx_content = "# Managed by puppet\nTypes: deb\nURIs: ${dgx_url}\nSuites: ${noble_codename} ${noble_codename}-updates\nComponents: common dgx\nSigned-By: /usr/share/keyrings/${dgx_debian_prod}.gpg\n" # lint:ignore:140chars
+        $cuda_content = "# Managed by puppet\nTypes: deb\nURIs: ${cuda_url}\nSuites: /\nSigned-By: /usr/share/keyrings/${cuda_debian_prod}.gpg\n" # lint:ignore:140chars
       } else {
         # Classic sources need a separate entry for each DGX suite and the flat CUDA suite.
-        $extension = 'list'
-        $alternative = 'sources'
-        $dgx_content = "# Managed by puppet\ndeb [signed-by=/usr/share/keyrings/dgx_debian_prod.gpg] ${dgx_url} noble common dgx\ndeb [signed-by=/usr/share/keyrings/dgx_debian_prod.gpg] ${dgx_url} noble-updates common dgx\n" # lint:ignore:140chars
-        $cuda_content = "# Managed by puppet\ndeb [signed-by=/usr/share/keyrings/cuda_debian_prod.gpg] ${cuda_url} /\n"
+        $extension = $apt_list_format
+        $alternative = $sources_name
+        $dgx_content = "# Managed by puppet\ndeb [signed-by=/usr/share/keyrings/${dgx_debian_prod}.gpg] ${dgx_url} ${noble_codename} common dgx\ndeb [signed-by=/usr/share/keyrings/${dgx_debian_prod}.gpg] ${dgx_url} ${noble_codename}-updates common dgx\n" # lint:ignore:140chars
+        $cuda_content = "# Managed by puppet\ndeb [signed-by=/usr/share/keyrings/${cuda_debian_prod}.gpg] ${cuda_url} /\n"
       }
 
       # Every source change waits for both keys; every source resource precedes the shared refresh.
       file { [
-          "/etc/apt/sources.list.d/cuda-compute-repo.${alternative}",
-          "/etc/apt/sources.list.d/dgx.${alternative}",
+          "/etc/${apt_name}/${sources_name}.${apt_list_format}.d/${cuda_compute_repo}.${alternative}",
+          "/etc/${apt_name}/${sources_name}.${apt_list_format}.d/dgx.${alternative}",
         ]:
           ensure  => absent,
           require => File[$keys],
-          notify  => Exec['basic_settings_source_reload'],
+          notify  => Exec[$source_reload_exec],
       }
 
       # Enforce source content on every run using the same root-only permissions as the base APT sources.
@@ -188,18 +207,21 @@ class basic_settings::packages::nvidia_dgx (
       # Remove all owned source variants before their keys and the existing APT refresh.
       file { $source_files:
         ensure  => absent,
-        require => Package['apt'],
-        notify  => Exec['basic_settings_source_reload'],
+        require => Package[$apt_name],
+        notify  => Exec[$source_reload_exec],
       }
 
       # Other repositories must stop referencing these keys before this helper is disabled.
       file { $keys:
         ensure  => absent,
         require => File[$source_files],
-        notify  => Exec['basic_settings_source_reload'],
+        notify  => Exec[$source_reload_exec],
       }
     }
   } else {
-    fail('NVIDIA DGX repositories require Ubuntu 24.04 (noble) with ARM64 architecture; disable nvidia_dgx_enable to clean up.')
+    fail(join([
+      "NVIDIA DGX repositories require ${ubuntu_name} 24.04 (${noble_codename}) with ARM64 architecture;",
+      'disable nvidia_dgx_enable to clean up.',
+    ], ' '))
   }
 }

@@ -168,23 +168,28 @@ class docker::nextcloud::integration_openai (
       $value = $config_value.unwrap
       $value_argument = "--value=${value}"
       $argument = Sensitive($value_argument)
+
+      # Share the names used by related resources and their dependencies.
+      $integration_openai_name = 'integration_openai'
+      $string = 'string'
+
       $details_json = stdlib::to_json({
-        'app'       => 'integration_openai',
+        'app'       => $integration_openai_name,
         'key'       => $config_key,
         'value'     => $value,
-        'type'      => 'string',
+        'type'      => $string,
         'lazy'      => true,
         'sensitive' => true,
       })
       $expected_details = Sensitive($details_json)
 
       # Equal key values still require correction when native storage type, sensitivity or lazy loading differs.
-      docker::nextcloud::occ { "integration_openai_${config_key}":
+      docker::nextcloud::occ { "${integration_openai_name}_${config_key}":
         command      => [
           'config:app:set',
-          'integration_openai',
+          $integration_openai_name,
           $config_key,
-          '--type=string',
+          "--type=${string}",
           '--sensitive',
           '--lazy',
           $argument,
@@ -192,12 +197,12 @@ class docker::nextcloud::integration_openai (
         compose_name => $compose_name,
         unless       => [
           'config:app:get',
-          'integration_openai',
+          $integration_openai_name,
           $config_key,
           '--details',
         ],
         unless_json  => $expected_details,
-        require      => Docker::Nextcloud::App['integration_openai'],
+        require      => Docker::Nextcloud::App[$integration_openai_name],
       }
     }
   }

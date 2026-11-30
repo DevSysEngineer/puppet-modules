@@ -276,22 +276,29 @@ define docker::authentik (
         # Generate .env content for the Compose stack based on the provided parameters.
         $env_content = Sensitive.new(template('docker/authentik/authentik.env'))
 
+        # Share the names used by related resources and their dependencies.
+        $akadmin = 'akadmin'
+        $postgresql = 'postgresql'
+
         # Use the proxy wrapper only when a public Nginx vhost is requested.
         if ($server_name != undef) {
+          # Build the related settings from their shared names.
+          $https = 'https'
+
           # Determine the appropriate Content Security Policy img-src directive based on the presence of TLS
           if ($ssl_certificate != undef and $ssl_certificate_key != undef) {
             # Limit image sources to HTTPS for the TLS-enabled frontend.
-            $content_security_policy_img_src = 'https'
+            $content_security_policy_img_src = $https
           } else {
             # Allow both HTTP and HTTPS image sources for the plaintext frontend.
-            $content_security_policy_img_src = 'http: https'
+            $content_security_policy_img_src = "http: ${https}"
           }
 
           # Setup compose proxy
           docker::compose::proxy { $name:
             ensure                     => $ensure,
-            backup_database_type       => 'postgresql',
-            backup_service             => 'postgresql',
+            backup_database_type       => $postgresql,
+            backup_service             => $postgresql,
             env                        => $env_content,
             compose                    => 'puppet:///modules/docker/authentik/authentik.yaml',
             content_security_policy    => "default-src 'self'; img-src ${content_security_policy_img_src}: data:; object-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline';", # lint:ignore:140chars
@@ -308,9 +315,9 @@ define docker::authentik (
                 'mode' => '0775',
               },
             },
-            proxy_port                 => $port,
-            proxy_scheme               => $scheme,
-            proxy_ssl_verify           => $ssl_verify,
+            port                       => $port,
+            scheme                     => $scheme,
+            ssl_verify                 => $ssl_verify,
             server_name                => $server_name,
             ssl_certificate            => $ssl_certificate,
             ssl_certificate_key        => $ssl_certificate_key,
@@ -323,8 +330,8 @@ define docker::authentik (
         } else {
           docker::compose { $name:
             ensure                     => $ensure,
-            backup_database_type       => 'postgresql',
-            backup_service             => 'postgresql',
+            backup_database_type       => $postgresql,
+            backup_service             => $postgresql,
             compose                    => 'puppet:///modules/docker/authentik/authentik.yaml',
             env                        => $env_content,
             monitoring_detail_limit    => $monitoring_detail_limit,
@@ -347,10 +354,10 @@ define docker::authentik (
 
         # Remove Authentik's bundled bootstrap admin user through the managed Compose stack contract.
         if ($ensure == present and $akadmin_remove) {
-          docker::authentik::admin { "${name}_akadmin":
+          docker::authentik::admin { "${name}_${akadmin}":
             ensure       => absent,
             compose_name => $name,
-            username     => 'akadmin',
+            username     => $akadmin,
             require      => Docker::Compose[$name],
           }
         }

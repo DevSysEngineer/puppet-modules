@@ -102,7 +102,12 @@ class openitcockpit::agent (
 ) {
   # Set variables
   $monitoring_enable = defined(Class['basic_settings::monitoring'])
-  $systemd_enable = defined(Package['systemd'])
+
+  # Share the names used by related resources and their dependencies.
+  $package_name = 'openitcockpit-agent'
+  $systemd_name = 'systemd'
+
+  $systemd_enable = defined(Package[$systemd_name])
 
   # Check if we have systemd
   if ($monitoring_enable) {
@@ -161,23 +166,28 @@ class openitcockpit::agent (
   # Check if we need to setup the agent
   if ($ensure == present) {
     # Install OpenITCockpit agent
-    if (!defined(Package['openitcockpit-agent'])) {
-      package { 'openitcockpit-agent':
+    if (!defined(Package[$package_name])) {
+      package { $package_name:
         ensure          => installed,
         install_options => ['--no-install-recommends', '--no-install-suggests'],
       }
     }
+
+    # Share the names used by related resources and their dependencies.
+    $monitoring_location_name = 'monitoring_location'
+    $monitoring_name = 'monitoring'
+    $monitoring_service = 'monitoring_service'
 
     # Check if monitoring package is not configured
     if ($monitoring_package == 'none') {
       # Stop automatic agent startup through systemd when monitoring is disabled.
       if ($systemd_enable) {
         # Disable service
-        service { 'monitoring_service':
+        service { $monitoring_service:
           ensure  => undef,
-          name    => 'openitcockpit-agent',
+          name    => $package_name,
           enable  => false,
-          require => Package['openitcockpit-agent'],
+          require => Package[$package_name],
         }
 
         # Use the shared reload for unit changes without containing it in this class.
@@ -188,7 +198,7 @@ class openitcockpit::agent (
           basic_settings::systemd::drop_in { 'openitcockpit_agent_dependency':
             target_unit => "${basic_settings::systemd::cluster_id}-services.target",
             unit        => {
-              'BindsTo'   => 'openitcockpit-agent.service',
+              'BindsTo'   => "${package_name}.service",
             },
             require     => Basic_settings::Systemd::Target["${basic_settings::systemd::cluster_id}-services"],
           }
@@ -206,100 +216,100 @@ class openitcockpit::agent (
         }
 
         # Create symlink
-        file { '/usr/lib/systemd/system/openitcockpit-agent.service':
+        file { "/usr/lib/${systemd_name}/system/${package_name}.service":
           ensure  => 'link',
           owner   => 'root',
           group   => 'root',
-          target  => '/etc/openitcockpit-agent/init/openitcockpit-agent.service',
+          target  => "/etc/${package_name}/init/${package_name}.service",
           force   => true,
-          notify  => Exec['systemd_daemon_reload'],
-          require => Package['openitcockpit-agent'],
+          notify  => Exec["${systemd_name}_daemon_reload"],
+          require => Package[$package_name],
         }
 
         # Create drop in for ncpa service
         basic_settings::systemd::drop_in { 'openitcockpit_agent_settings':
-          target_unit => 'openitcockpit-agent.service',
+          target_unit => "${package_name}.service",
           unit        => $unit,
           service     => {
             'PrivateDevices' => 'true',
             'PrivateTmp'     => 'true',
             'ProtectHome'    => 'true',
             'ProtectSystem'  => 'full',
-            'ReadWritePaths' => '/etc/openitcockpit-agent',
+            'ReadWritePaths' => "/etc/${package_name}",
             'UMask'          => '0077',
           },
-          require     => File['/usr/lib/systemd/system/openitcockpit-agent.service'],
+          require     => File["/usr/lib/${systemd_name}/system/${package_name}.service"],
         }
       } else {
         # Enable service
-        service { 'monitoring_service':
+        service { $monitoring_service:
           ensure  => true,
-          name    => 'openitcockpit-agent',
+          name    => $package_name,
           enable  => true,
-          require => Package['openitcockpit-agent'],
+          require => Package[$package_name],
         }
       }
 
       # Create root directory
-      file { 'monitoring_location':
+      file { $monitoring_location_name:
         ensure => directory,
-        path   => '/etc/openitcockpit-agent',
+        path   => "/etc/${package_name}",
         mode   => '0755', # Important
         owner  => 'root',
         group  => 'root',
       }
 
       # Create plugin directory
-      file { 'monitoring_location_plugins':
+      file { "${monitoring_location_name}_plugins":
         ensure  => directory,
-        path    => '/etc/openitcockpit-agent/plugins',
+        path    => "/etc/${package_name}/plugins",
         mode    => '0700',
         owner   => 'root',
         group   => 'root',
-        require => File['monitoring_location'],
+        require => File[$monitoring_location_name],
       }
 
       # Keep persistent check state root-only inside the agent tree.
-      file { 'monitoring_location_state':
+      file { "${monitoring_location_name}_state":
         ensure  => directory,
-        path    => '/etc/openitcockpit-agent/state',
+        path    => "/etc/${package_name}/state",
         mode    => '0700',
         owner   => 'root',
         group   => 'root',
-        require => File['monitoring_location'],
+        require => File[$monitoring_location_name],
       }
 
       # Create config config
-      concat { '/etc/openitcockpit-agent/customchecks.ini':
+      concat { "/etc/${package_name}/customchecks.ini":
         owner   => 'root',
         group   => 'root',
         mode    => '0600',
-        notify  => Service['monitoring_service'],
-        require => File['monitoring_location'],
+        notify  => Service[$monitoring_service],
+        require => File[$monitoring_location_name],
       }
 
       # Create fragment 
-      concat::fragment { 'monitoring_customchecks_default':
-        target  => '/etc/openitcockpit-agent/customchecks.ini',
+      concat::fragment { "${monitoring_name}_customchecks_default":
+        target  => "/etc/${package_name}/customchecks.ini",
         content => "# Managed by puppet\n[default]\n",
         order   => '01',
       }
     }
 
     # Create config file
-    file { '/etc/openitcockpit-agent/config.ini':
+    file { "/etc/${package_name}/config.ini":
       ensure  => file,
       content => template('openitcockpit/agent/config.ini'),
       owner   => 'root',
       group   => 'root',
       mode    => '0600',
-      notify  => Service['monitoring_service'],
-      require => File['monitoring_location'],
+      notify  => Service[$monitoring_service],
+      require => File[$monitoring_location_name],
     }
 
     # Setup security audit rules
     if (defined(Package['auditd'])) {
-      basic_settings::security::audit { 'monitoring':
+      basic_settings::security::audit { $monitoring_name:
         rules => [
           '-a never,exit -F arch=b32 -S adjtimex -F exe=/usr/bin/openitcockpit-agent -F auid=unset',
           '-a never,exit -F arch=b64 -S adjtimex -F exe=/usr/bin/openitcockpit-agent -F auid=unset',
@@ -309,7 +319,7 @@ class openitcockpit::agent (
     }
   } else {
     # Remove OpenITCockpit agent
-    package { 'openitcockpit-agent':
+    package { $package_name:
       ensure => purged,
     }
   }

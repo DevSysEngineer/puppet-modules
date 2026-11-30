@@ -141,15 +141,18 @@ define docker::compose::monitoring (
       $orphan_critical_arg,
     ], '')
 
+    # Share the names used by related resources and their dependencies.
+    $file_basename = 'docker_compose'
+
     # Retire the executable copies deployed by older per-stack registrations.
-    file { "/etc/openitcockpit-agent/plugins/check_docker_compose_${name}":
+    file { "/etc/openitcockpit-agent/plugins/check_${file_basename}_${name}":
       ensure => absent,
     }
 
     # Create the monitoring resource for this stack.
-    basic_settings::monitoring::custom { "docker_compose_${name}":
+    basic_settings::monitoring::custom { "${file_basename}_${name}":
       ensure   => $ensure,
-      script   => 'docker_compose',
+      script   => $file_basename,
       state    => true,
       cmd      => $cmd,
       friendly => "Docker Compose ${name}",

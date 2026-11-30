@@ -44,8 +44,12 @@ define ssh::host_key (
       $generate_command = "/usr/bin/ssh-keygen -q -t ${key_type_shell} -N '' -f ${path_shell}"
     }
 
+    # Use the same exec titles in refresh and ordering relationships.
+    $generate = 'ssh_host_key_generate'
+    $public_generate = 'ssh_host_key_public_generate'
+
     # The private key is the identity guard, regardless of whether its public counterpart exists.
-    exec { "ssh_host_key_generate_${path}":
+    exec { "${generate}_${path}":
       command => $generate_command,
       creates => $path,
       require => [
@@ -55,12 +59,12 @@ define ssh::host_key (
     }
 
     # Restore only a missing public key after its private identity is available.
-    exec { "ssh_host_key_public_generate_${path}":
+    exec { "${public_generate}_${path}":
       provider => shell,
       command  => $public_command,
       creates  => "${path}.pub",
       onlyif   => "test -f ${path_shell}",
-      require  => Exec["ssh_host_key_generate_${path}"],
+      require  => Exec["${generate}_${path}"],
     }
 
     # Cryptographic formats cannot carry a Managed by puppet header; Puppet never supplies their contents.
@@ -70,7 +74,7 @@ define ssh::host_key (
       group   => 'root',
       mode    => '0600',
       replace => false,
-      require => Exec["ssh_host_key_generate_${path}"],
+      require => Exec["${generate}_${path}"],
     }
 
     # Public keys contain no private material; the parent directory restricts access to root.
@@ -80,7 +84,7 @@ define ssh::host_key (
       group   => 'root',
       mode    => '0644',
       replace => false,
-      require => Exec["ssh_host_key_public_generate_${path}"],
+      require => Exec["${public_generate}_${path}"],
     }
   } else {
     fail('ssh::host_key requires class ssh to be declared first')

@@ -58,10 +58,16 @@ class php8::cli (
         mode    => '0644' # Import, otherwise non-root users will not be able to use PHP
       }
 
+      # Use the same exec titles in refresh and ordering relationships.
+      $php_set_default_version_exec = 'php_set_default_version'
+
       # Update the default PHP executable only when default-file management is enabled.
       if (!$php8::skip_default_files) {
+        # Reuse the package titles in installation and dependency declarations.
+        $dpkg_package = 'dpkg'
+
         # update-alternatives is provided by dpkg, independently of the selected PHP package.
-        stdlib::ensure_packages('dpkg', {
+        stdlib::ensure_packages($dpkg_package, {
           'ensure'          => 'installed',
           'install_options' => ['--no-install-recommends', '--no-install-suggests'],
         })
@@ -70,10 +76,10 @@ class php8::cli (
         $php_cli_bin_shell = stdlib::shell_escape("/usr/bin/php8.${minor_version}")
 
         # Change PHP version
-        exec { 'php_set_default_version':
+        exec { $php_set_default_version_exec:
           command     => "/usr/bin/update-alternatives --set php ${php_cli_bin_shell}",
           refreshonly => true,
-          require     => Package['dpkg', "php8.${minor_version}-cli"],
+          require     => Package[$dpkg_package, "php8.${minor_version}-cli"],
           subscribe   => Package["php8.${minor_version}-cli"],
         }
       }
@@ -90,7 +96,7 @@ class php8::cli (
         $composer_version_require = $php8::skip_default_files ? {
           true    => [],
           default => [
-            Exec['php_set_default_version'],
+            Exec[$php_set_default_version_exec],
           ],
         }
         $composer_require = concat([

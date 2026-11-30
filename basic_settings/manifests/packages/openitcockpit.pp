@@ -44,8 +44,14 @@ class basic_settings::packages::openitcockpit (
   Optional[String]    $license     = undef,
   Boolean             $nightly     = false,
 ) {
+  # Share the names used by related resources and their dependencies.
+  $apt_name = 'apt'
+  $source_reload_exec = 'basic_settings_source_reload'
+  $package_openitcockpit_license_file_title = 'package_openitcockpit_license'
+  $package_openitcockpit_source_exec = 'package_openitcockpit_source'
+
   # Provide the shell and source-list tools on both installation and removal paths.
-  $source_packages = ['apt', 'coreutils', 'dash']
+  $source_packages = [$apt_name, 'coreutils', 'dash']
   stdlib::ensure_packages($source_packages, {
     'ensure'          => 'installed',
     'install_options' => ['--no-install-recommends', '--no-install-suggests'],
@@ -54,24 +60,24 @@ class basic_settings::packages::openitcockpit (
   # Check if we need newer format for APT
   if ($deb_version == '822') {
     # Use the .sources filename for a deb822 repository definition.
-    $file = '/etc/apt/sources.list.d/openitcockpit.sources'
-    $alternative = '/etc/apt/sources.list.d/openitcockpit.list'
+    $file = "/etc/${apt_name}/sources.list.d/openitcockpit.sources"
+    $alternative = "/etc/${apt_name}/sources.list.d/openitcockpit.list"
   } else {
     # Use the .list filename for a one-line APT repository definition.
-    $file = '/etc/apt/sources.list.d/openitcockpit.list'
-    $alternative = '/etc/apt/sources.list.d/openitcockpit.sources'
+    $file = "/etc/${apt_name}/sources.list.d/openitcockpit.list"
+    $alternative = "/etc/${apt_name}/sources.list.d/openitcockpit.sources"
   }
 
   # Remove the unused source format on both lifecycle paths before any source exec refreshes APT.
   file { $alternative:
     ensure  => absent,
     require => Package[$source_packages],
-    before  => Exec['package_openitcockpit_source'],
-    notify  => Exec['basic_settings_source_reload'],
+    before  => Exec[$package_openitcockpit_source_exec],
+    notify  => Exec[$source_reload_exec],
   }
 
   # Even cleanup without a source exec change must refresh APT after source handling has finished.
-  Exec['package_openitcockpit_source'] -> Exec['basic_settings_source_reload']
+  Exec[$package_openitcockpit_source_exec] -> Exec[$source_reload_exec]
 
   # Set keyrings file
   $key = '/usr/share/keyrings/openitcockpit.gpg'
@@ -82,9 +88,12 @@ class basic_settings::packages::openitcockpit (
 
   # Install the selected OpenITCOCKPIT repository or remove its managed source when disabled.
   if ($enable) {
+    # Reuse the package titles in installation and dependency declarations.
+    $apt_transport_https_package = 'apt-transport-https'
+
     # Install the download and signing tools only while this repository is enabled.
     $repository_packages = [
-      'apt-transport-https',
+      $apt_transport_https_package,
       'ca-certificates',
       'curl',
       'diffutils',
@@ -95,6 +104,9 @@ class basic_settings::packages::openitcockpit (
       'install_options' => ['--no-install-recommends', '--no-install-suggests'],
     })
     $repository_required_packages = concat($source_packages, $repository_packages)
+
+    # Name the agent repository used by both release channels.
+    $agent = 'openitcockpit-agent'
 
     # Check if package is server or agent
     if ($package == 'server') {
@@ -119,10 +131,10 @@ class basic_settings::packages::openitcockpit (
       # Set url
       if ($nightly) {
         # Select the nightly package channel.
-        $url = 'https://packages5.openitcockpit.io/openitcockpit-agent/deb/nightly'
+        $url = "https://packages5.openitcockpit.io/${agent}/deb/nightly"
       } else {
         # Select the stable package channel.
-        $url = 'https://packages5.openitcockpit.io/openitcockpit-agent/deb/stable'
+        $url = "https://packages5.openitcockpit.io/${agent}/deb/stable"
       }
 
       # Get source
@@ -148,35 +160,35 @@ class basic_settings::packages::openitcockpit (
     $source_shell = stdlib::shell_escape("# Managed by puppet\\n${source}")
 
     # Install openitcockpit license
-    file { 'package_openitcockpit_license':
+    file { $package_openitcockpit_license_file_title:
       ensure  => file,
-      path    => '/etc/apt/auth.conf.d/openitcockpit.conf',
+      path    => "/etc/${apt_name}/auth.conf.d/openitcockpit.conf",
       owner   => 'root',
       group   => 'root',
       mode    => '0600',
       content => Sensitive.new("machine packages5.openitcockpit.io login secret password ${license_correct}\n"),
-      require => Package['apt', 'apt-transport-https'],
+      require => Package[$apt_name, $apt_transport_https_package],
     }
 
     # Install openitcockpit repo
-    exec { 'package_openitcockpit_source':
+    exec { $package_openitcockpit_source_exec:
       provider => shell,
       command  => "/usr/bin/printf %b ${source_shell} > ${file_shell}; /usr/bin/curl -fsSL https://packages5.openitcockpit.io/repokey.txt | gpg --dearmor | tee ${key_shell} >/dev/null; chmod 644 ${key_shell}; /usr/bin/apt-get update", # lint:ignore:140chars
       unless   => "test -e ${file_shell} && printf %b ${source_shell} | /usr/bin/cmp -s - ${file_shell}",
       require  => [
-        File['package_openitcockpit_license'],
+        File[$package_openitcockpit_license_file_title],
         Package[$repository_required_packages],
       ],
     }
   } else {
     # Remove openitcockpit license
-    file { 'package_openitcockpit_license':
+    file { $package_openitcockpit_license_file_title:
       ensure => absent,
-      path   => '/etc/apt/auth.conf.d/openitcockpit.conf',
+      path   => "/etc/${apt_name}/auth.conf.d/openitcockpit.conf",
     }
 
     # Remove openitcockpit repo
-    exec { 'package_openitcockpit_source':
+    exec { $package_openitcockpit_source_exec:
       provider => shell,
       command  => "/usr/bin/rm ${file_shell} && /usr/bin/apt-get update",
       onlyif   => "test -e ${file_shell}",

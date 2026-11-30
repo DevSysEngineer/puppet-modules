@@ -5,14 +5,11 @@
 #
 # @example Schedule a managed project with explicit effective settings
 #   docker::compose::backup { 'example':
-#     backup_service    => 'db',
+#     service           => 'db',
 #     on_calendar       => '*-*-* 05:00:00',
 #     project_directory => '/opt/docker/example',
 #     retention_days    => 7,
 #   }
-#
-# @param backup_service
-#   Explicit Compose service name supplied by docker::compose. The runner selects its single running container.
 #
 # @param on_calendar
 #   Effective local-time systemd calendar expression, supplied by docker::compose.
@@ -23,23 +20,29 @@
 # @param retention_days
 #   Effective positive retention in days, supplied by docker::compose.
 #
+# @param service
+#   Explicit Compose service name supplied by docker::compose. The runner selects its single running container.
+#
 # @api private
 define docker::compose::backup (
-  Pattern[/\A[A-Za-z0-9_.-]+\z/]                           $backup_service,
   Pattern[/\A[^\r\n]+\z/]                                  $on_calendar,
   Pattern[/\A\/opt\/docker\/[A-Za-z0-9][A-Za-z0-9_.-]*\z/] $project_directory,
   Integer[1]                                               $retention_days,
+  Pattern[/\A[A-Za-z0-9_.-]+\z/]                           $service,
 ) {
   # Enabled backups require the shared runtime and systemd integration.
   if (defined(Class['docker']) and $name =~ /\A[A-Za-z0-9][A-Za-z0-9_.-]*\z/
     and defined(Class['basic_settings::systemd'])) {
+    # Build the related settings from their shared names.
+    $file_basename = 'docker-compose'
+
     # Use existing failure notifications; the timer wrapper inherits the configured monitoring backend.
-    $unit_name = "docker-compose-${name}-backup"
+    $unit_name = "${file_basename}-${name}-backup"
     $monitoring = $docker::monitoring_enable and $basic_settings::monitoring::package != 'none'
     $failure = $monitoring ? { true => { 'OnFailure' => 'notify-failed@%i.service' }, default => {} }
 
     # Pass the caller's explicit service name to the shared backup runner.
-    $backup_command = "/usr/local/lib/puppet/docker-compose-backup ${name} ${project_directory} ${backup_service} ${retention_days}"
+    $command = "/usr/local/lib/puppet/${file_basename}-backup ${name} ${project_directory} ${service} ${retention_days}"
 
     # Docker socket access is privileged; host writes stay within this project's private backup directory.
     basic_settings::systemd::service { $unit_name:
@@ -48,7 +51,7 @@ define docker::compose::backup (
       install     => {},
       unit        => stdlib::merge($failure, { 'After' => 'docker.service' }),
       service     => {
-        'ExecStart'               => $backup_command,
+        'ExecStart'               => $command,
         'Type'                    => 'oneshot',
         'User'                    => 'root',
         'WorkingDirectory'        => $project_directory,

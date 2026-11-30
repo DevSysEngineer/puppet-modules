@@ -55,7 +55,7 @@ define mysql::database (
 
     # Escape MySQL command arguments before using them in exec commands and guards.
     $defaults_file_shell = stdlib::shell_escape($mysql::defaults_file)
-    $database_shell = stdlib::shell_escape($title)
+    $shell = stdlib::shell_escape($title)
     $show_databases_query_shell = stdlib::shell_escape('SHOW DATABASES;')
 
     # Run query
@@ -66,12 +66,15 @@ define mysql::database (
           # Escape the import path before using it as a shell redirection source.
           $import_shell = stdlib::shell_escape($import)
 
+          # Use the same exec titles in refresh and ordering relationships.
+          $import_exec_prefix = 'mysql_database_import'
+
           # Import database from file
-          exec { "mysql_database_import_${title}":
-            command     => "/usr/bin/mysql --defaults-file=${defaults_file_shell} -D ${database_shell} < ${import_shell}",
+          exec { "${import_exec_prefix}_${title}":
+            command     => "/usr/bin/mysql --defaults-file=${defaults_file_shell} -D ${shell} < ${import_shell}",
             refreshonly => true,
           }
-          $notify = Exec["mysql_database_import_${title}"]
+          $notify = Exec["${import_exec_prefix}_${title}"]
         } else {
           # Avoid an import notification when no database import is configured.
           $notify = undef
@@ -83,25 +86,28 @@ define mysql::database (
         # Create database through the shell provider so escaped SQL semicolons and guard pipelines stay intact.
         exec { "mysql_create_database_${title}":
           provider => shell,
-          unless   => "/usr/bin/mysql --defaults-file=${defaults_file_shell} -NBe ${show_databases_query_shell} | /usr/bin/grep -qx ${database_shell}", # lint:ignore:140chars
+          unless   => "/usr/bin/mysql --defaults-file=${defaults_file_shell} -NBe ${show_databases_query_shell} | /usr/bin/grep -qx ${shell}", # lint:ignore:140chars
           command  => "/usr/bin/mysql --defaults-file=${defaults_file_shell} -e ${create_database_query_shell}",
           notify   => $notify,
         }
       }
       'absent': {
+        # Share the names used by related resources and their dependencies.
+        $drop_database = 'mysql_drop_database'
+
         # Drop the database only when destructive removal is explicitly enabled.
         if ($destroy) {
           # Escape the DROP DATABASE query before passing it to mysql -e.
           $drop_database_query_shell = stdlib::shell_escape("DROP DATABASE `${title}`;")
 
           # Drop database through the shell provider so escaped SQL semicolons and guard pipelines stay intact.
-          exec { "mysql_drop_database_${title}":
+          exec { "${drop_database}_${title}":
             provider => shell,
-            onlyif   => "/usr/bin/mysql --defaults-file=${defaults_file_shell} -NBe ${show_databases_query_shell} | /usr/bin/grep -qx ${database_shell}", # lint:ignore:140chars
+            onlyif   => "/usr/bin/mysql --defaults-file=${defaults_file_shell} -NBe ${show_databases_query_shell} | /usr/bin/grep -qx ${shell}", # lint:ignore:140chars
             command  => "/usr/bin/mysql --defaults-file=${defaults_file_shell} -e ${drop_database_query_shell}",
           }
         } else {
-          notify { "mysql_drop_database_${title}":
+          notify { "${drop_database}_${title}":
             message => 'Database is set to absent, but will not be deleted unless $destroy is set to true.',
           }
         }

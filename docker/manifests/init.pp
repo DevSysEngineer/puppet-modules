@@ -48,6 +48,9 @@ class docker (
   Enum['ce']                                          $edition          = 'ce',
   Optional[Enum['iptables', 'nftables', 'firewalld']] $firewall_package = undef,
 ) {
+  # Share the names used by related resources and their dependencies.
+  $engine_name = 'docker'
+
   # Install the package only for the supported Docker edition.
   if ($edition == 'ce') {
     # Resolve the Docker CE package name for the shared package resource.
@@ -56,9 +59,18 @@ class docker (
     # Set some values
     $monitoring_enable = defined(Class['basic_settings::monitoring'])
 
+    # Reuse the package titles in installation and dependency declarations.
+    $dual_stack_mode = 'all'
+    $coreutils_package = 'coreutils'
+    $dash_package = 'dash'
+    $compose_plugin_package = 'docker-compose-plugin'
+    $mawk_package = 'mawk'
+    $nftables = 'nftables'
+    $nvidia = 'nvidia'
+
     # Only an already declared class activates GPU integration; module availability alone does not.
     $gpu_hardware = defined(Class['nvidia']) ? {
-      true    => 'nvidia',
+      true    => $nvidia,
       default => undef,
     }
 
@@ -73,7 +85,7 @@ class docker (
         $ip_version = $basic_settings::kernel::ip_version
       } else {
         # Enable both IP families when no central IP policy is available.
-        $ip_version = 'all'
+        $ip_version = $dual_stack_mode
       }
     } else {
       # Prefer the central network class's IP policy for Docker networks.
@@ -81,7 +93,7 @@ class docker (
     }
 
     # Keep IPv6 networking and firewall management aligned with the inherited IP policy.
-    $ipv6_enable = $ip_version == 'all'
+    $ipv6_enable = $ip_version == $dual_stack_mode
 
     # An omitted firewall choice follows the declared network policy, or the standalone iptables default.
     if ($firewall_package == undef) {
@@ -100,8 +112,8 @@ class docker (
 
     # Select the native nftables backend; firewall management defaults are shared below.
     $firewall_config = $firewall_package_correct ? {
-      'nftables' => {
-        'firewall-backend' => 'nftables',
+      $nftables => {
+        'firewall-backend' => $nftables,
       },
       default   => {},
     }
@@ -133,12 +145,12 @@ class docker (
 
     # GPU hosts install Docker after the driver; ordinary hosts need no NVIDIA dependency.
     $package_require = $gpu_hardware ? {
-      'nvidia' => Class['nvidia'],
+      $nvidia => Class['nvidia'],
       default  => undef,
     }
 
     # Install Docker from the separately managed repository.
-    package { 'docker':
+    package { $engine_name:
       ensure          => installed,
       name            => $package_name,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
@@ -146,18 +158,21 @@ class docker (
     }
 
     # The toolkit's strict dependencies install its base runtime and both libnvidia-container packages together.
-    if ($gpu_hardware == 'nvidia') {
-      package { 'nvidia-container-toolkit':
+    if ($gpu_hardware == $nvidia) {
+      # Reuse the package titles in installation and dependency declarations.
+      $nvidia_container_toolkit_package = 'nvidia-container-toolkit'
+
+      package { $nvidia_container_toolkit_package:
         ensure          => installed,
         install_options => ['--no-install-recommends', '--no-install-suggests'],
         require         => [
           Class['nvidia'],
-          Package['docker'],
+          Package[$engine_name],
         ],
       }
 
       # The runtime must exist before Docker can validate and activate its registration.
-      $daemon_config_require = Package['nvidia-container-toolkit']
+      $daemon_config_require = Package[$nvidia_container_toolkit_package]
       $daemon_config_effective = deep_merge($daemon_settings, {
         'runtimes' => {
           'nvidia' => {
@@ -168,21 +183,21 @@ class docker (
       })
     } else {
       # Ordinary Docker hosts use the same configuration owner without NVIDIA dependencies or generated settings.
-      $daemon_config_require = Package['docker']
+      $daemon_config_require = Package[$engine_name]
       $daemon_config_effective = $daemon_settings
     }
 
     # Docker CE does not guarantee this directory exists before the first managed daemon configuration.
-    file { '/etc/docker':
+    file { "/etc/${engine_name}":
       ensure  => directory,
       owner   => 'root',
       group   => 'root',
       mode    => '0700',
-      require => Package['docker'],
+      require => Package[$engine_name],
     }
 
     # JSON cannot contain a Managed by puppet comment; validate the candidate before replacing the active file.
-    file { '/etc/docker/daemon.json':
+    file { "/etc/${engine_name}/daemon.json":
       ensure       => file,
       owner        => 'root',
       group        => 'root',
@@ -191,26 +206,26 @@ class docker (
       show_diff    => false,
       validate_cmd => '/usr/bin/dockerd --validate --config-file %',
       require      => [
-        File['/etc/docker'],
+        File["/etc/${engine_name}"],
         $daemon_config_require,
       ],
-      notify       => Service['docker'],
+      notify       => Service[$engine_name],
     }
 
     # A refresh restarts only an active service; leave its running state and vendor enablement unmanaged.
-    service { 'docker':
+    service { $engine_name:
       hasrestart => true,
       hasstatus  => true,
-      require    => Package['docker'],
+      require    => Package[$engine_name],
     }
 
     # Compose deployment, host-side container mappings, backups and monitoring share these dependencies.
     stdlib::ensure_packages([
-      'coreutils',
-      'dash',
-      'docker-compose-plugin',
+      $coreutils_package,
+      $dash_package,
+      $compose_plugin_package,
       'gzip',
-      'mawk',
+      $mawk_package,
       'util-linux',
     ], {
       'ensure'          => 'installed',
@@ -218,7 +233,7 @@ class docker (
     })
 
     # The parent class owns shared storage independently of individual projects.
-    file { '/opt/docker':
+    file { "/opt/${engine_name}":
       ensure => directory,
       owner  => 'root',
       group  => 'root',
@@ -236,7 +251,7 @@ class docker (
     }
 
     # Puppet execs and scheduled backups share the same controlled Compose container selection.
-    file { '/usr/local/lib/puppet/docker-compose-container':
+    file { "/usr/local/lib/puppet/${engine_name}-compose-container":
       ensure  => file,
       owner   => 'root',
       group   => 'root',
@@ -244,12 +259,12 @@ class docker (
       source  => 'puppet:///modules/docker/compose/compose_container',
       require => [
         File['/usr/local/lib/puppet'],
-        Package['dash', 'docker'],
+        Package[$dash_package, $engine_name],
       ],
     }
 
     # Keep the runner available when one project is retired while others still use it.
-    file { '/usr/local/lib/puppet/docker-compose-backup':
+    file { "/usr/local/lib/puppet/${engine_name}-compose-backup":
       ensure  => file,
       owner   => 'root',
       group   => 'root',
@@ -278,11 +293,16 @@ class docker (
       # Prepare package names before constructing resource dependencies.
       $monitoring_required_packages = concat(
         $monitoring_packages,
-        ['coreutils', 'dash', 'docker-compose-plugin', 'mawk'],
+        [
+          $coreutils_package,
+          $dash_package,
+          $compose_plugin_package,
+          $mawk_package,
+        ],
       )
 
       # The parent owns one shared check; project definitions only register their arguments.
-      basic_settings::monitoring::custom { 'docker_compose':
+      basic_settings::monitoring::custom { "${engine_name}_compose":
         template => 'docker/compose/check_compose',
         register => false,
         require  => Package[$monitoring_required_packages],
@@ -296,6 +316,6 @@ class docker (
       }
     }
   } else {
-    fail("Unsupported docker edition: ${edition}")
+    fail("Unsupported ${engine_name} edition: ${edition}")
   }
 }

@@ -34,20 +34,23 @@ define basic_settings::security::audit (
   Array                     $rule_suspicious_packages = [],
   Array                     $rules                    = [],
 ) {
+  # Share the names used by related resources and their dependencies.
+  $auditd_name = 'auditd'
+
   # Check if auditd package is not defined
-  if (!defined(Package['auditd'])) {
-    package { 'auditd':
+  if (!defined(Package[$auditd_name])) {
+    package { $auditd_name:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
   }
 
   # Enable auditd service
-  if (!defined(Service['auditd'])) {
-    service { 'auditd':
+  if (!defined(Service[$auditd_name])) {
+    service { $auditd_name:
       ensure  => true,
       enable  => true,
-      require => Package['auditd'],
+      require => Package[$auditd_name],
     }
   }
 
@@ -61,7 +64,7 @@ define basic_settings::security::audit (
       force   => true,
       purge   => true,
       mode    => '0600',
-      require => Package['auditd'],
+      require => Package[$auditd_name],
     }
   }
 
@@ -72,7 +75,7 @@ define basic_settings::security::audit (
     owner   => 'root',
     group   => 'root',
     mode    => '0600',
-    notify  => Service['auditd'],
+    notify  => Service[$auditd_name],
     require => File['/etc/audit/rules.d'],
   }
 }

@@ -66,9 +66,12 @@ define basic_settings::systemd::timer (
   Hash                                 $timer                 = {},
   Hash                                 $unit                  = {},
 ) {
+  # Share the names used by related resources and their dependencies.
+  $systemd_name = 'systemd'
+
   # Check if systemd package is not defined
-  if (!defined(Package['systemd'])) {
-    package { 'systemd':
+  if (!defined(Package[$systemd_name])) {
+    package { $systemd_name:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
@@ -78,14 +81,14 @@ define basic_settings::systemd::timer (
   include basic_settings::systemd::reload
 
   # Create timer file
-  file { "/etc/systemd/system/${title}.timer":
+  file { "/etc/${systemd_name}/system/${title}.timer":
     ensure  => $ensure,
     content => template('basic_settings/systemd/timer'),
     owner   => 'root',
     group   => 'root',
     mode    => '0644', # See issue https://github.com/systemd/systemd/issues/770
     notify  => Exec[$daemon_reload],
-    require => Package['systemd'],
+    require => Package[$systemd_name],
   }
 
   # Set service
@@ -93,7 +96,7 @@ define basic_settings::systemd::timer (
     service { "${title}.timer":
       ensure  => $state,
       enable  => $enable,
-      require => File["/etc/systemd/system/${title}.timer"],
+      require => File["/etc/${systemd_name}/system/${title}.timer"],
     }
 
     # Check if we need to monitoring this timer

@@ -30,11 +30,20 @@ class basic_settings::locale (
   Boolean $docs_enable = false,
   Boolean $enable      = false,
 ) {
+  # Reuse the package titles in installation and dependency declarations.
+  $dictionaries_common_package = 'dictionaries-common'
+  $locales_package = 'locales'
+
   # Keep the minimal locale unless full locale support is requested.
   if (!$enable) {
     # Remove packages
-    package { ['dictionaries-common', 'locales', 'wamerican', 'wbritish']:
-      ensure => purged,
+    package { [
+        $dictionaries_common_package,
+        $locales_package,
+        'wamerican',
+        'wbritish',
+      ]:
+        ensure => purged,
     }
 
     # Install default locale file
@@ -46,9 +55,13 @@ class basic_settings::locale (
       content => "LANG=C.UTF-8\n",
     }
   } else {
-    package { ['dictionaries-common', 'locales', "w${dictionary}"]:
-      ensure          => installed,
-      install_options => ['--no-install-recommends', '--no-install-suggests'],
+    package { [
+        $dictionaries_common_package,
+        $locales_package,
+        "w${dictionary}",
+      ]:
+        ensure          => installed,
+        install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
 
     # Remove default locale file

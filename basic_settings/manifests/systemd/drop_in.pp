@@ -58,9 +58,12 @@ define basic_settings::systemd::drop_in (
   Hash                      $timer         = {},
   Hash                      $unit          = {},
 ) {
+  # Share the names used by related resources and their dependencies.
+  $systemd_name = 'systemd'
+
   # Check if systemd package is not defined
-  if (!defined(Package['systemd'])) {
-    package { 'systemd':
+  if (!defined(Package[$systemd_name])) {
+    package { $systemd_name:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
@@ -79,21 +82,21 @@ define basic_settings::systemd::drop_in (
       owner   => 'root',
       group   => 'root',
       mode    => '0644', # See issue https://github.com/systemd/systemd/issues/770
-      require => Package['systemd'],
+      require => Package[$systemd_name],
     }
   }
 
   # Check if target is not custom service
-  if ($path == '/etc/systemd/system'
-    and !defined(File["/usr/lib/systemd/system/${target_unit}"])
-  and !defined(File["/etc/systemd/system/${target_unit}"])) {
-    file { "/usr/lib/systemd/system/${target_unit}":
+  if ($path == "/etc/${systemd_name}/system"
+    and !defined(File["/usr/lib/${systemd_name}/system/${target_unit}"])
+  and !defined(File["/etc/${systemd_name}/system/${target_unit}"])) {
+    file { "/usr/lib/${systemd_name}/system/${target_unit}":
       ensure  => file,
       replace => false,
       owner   => 'root',
       group   => 'root',
       mode    => '0644', # See issue https://github.com/systemd/systemd/issues/770
-      require => Package['systemd'],
+      require => Package[$systemd_name],
     }
   }
 
@@ -105,6 +108,6 @@ define basic_settings::systemd::drop_in (
     group   => 'root',
     mode    => '0644', # See issue https://github.com/systemd/systemd/issues/770
     notify  => Exec[$daemon_reload],
-    require => Package['systemd'],
+    require => Package[$systemd_name],
   }
 }

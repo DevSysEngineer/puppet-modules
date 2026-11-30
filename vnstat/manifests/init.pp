@@ -46,10 +46,13 @@ class vnstat (
   Optional[Integer[1]]        $p95_warning   = undef,
   String                      $target        = 'services',
 ) {
+  # Share the names used by related resources and their dependencies.
+  $package_name = 'vnstat'
+
   # Keep generated monitoring configuration valid before the check consumes it.
   if ($p95_warning != undef and $p95_critical != undef and $p95_critical < $p95_warning) {
     # Reject thresholds that would report critical before warning.
-    $fail_text = 'vnstat p95_critical must be greater than or equal to p95_warning.'
+    $fail_text = "${package_name} p95_critical must be greater than or equal to p95_warning."
   } else {
     # Allow bandwidth monitoring when the supplied thresholds are ordered correctly.
     $fail_text = undef
@@ -61,7 +64,7 @@ class vnstat (
     $monitoring_enable = defined(Class['basic_settings::monitoring'])
 
     # Install vnstat
-    package { 'vnstat':
+    package { $package_name:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
@@ -69,10 +72,10 @@ class vnstat (
     # Check if we have systemd
     if (defined(Package['systemd'])) {
       # Disable service
-      service { 'vnstat':
+      service { $package_name:
         ensure  => undef,
         enable  => false,
-        require => Package['vnstat'],
+        require => Package[$package_name],
       }
 
       # Use the shared reload for unit changes without containing it in this class.
@@ -90,73 +93,79 @@ class vnstat (
       }
 
       # Create drop in for vnstat service
-      basic_settings::systemd::drop_in { 'vnstat_settings':
-        target_unit => 'vnstat.service',
+      basic_settings::systemd::drop_in { "${package_name}_settings":
+        target_unit => "${package_name}.service",
         unit        => $unit,
         service     => {
           'Nice'         => "-${nice_level}",
         },
-        require     => Package['vnstat'],
+        require     => Package[$package_name],
       }
 
       # Create drop in for x target
       if (defined(Class['basic_settings::systemd'])) {
-        basic_settings::systemd::drop_in { 'vnstat_dependency':
+        basic_settings::systemd::drop_in { "${package_name}_dependency":
           target_unit => "${basic_settings::systemd::cluster_id}-${target}.target",
           unit        => {
-            'BindsTo'   => 'vnstat.service',
+            'BindsTo'   => "${package_name}.service",
           },
           require     => Basic_settings::Systemd::Target["${basic_settings::systemd::cluster_id}-${target}"],
         }
       }
     } else {
       # Enable service
-      service { 'vnstat':
+      service { $package_name:
         ensure  => true,
         enable  => true,
-        require => Package['vnstat'],
+        require => Package[$package_name],
       }
     }
 
     # Build vnStat configuration from the default template and optional fragments.
-    concat { '/etc/vnstat.conf':
+    concat { "/etc/${package_name}.conf":
       owner   => 'root',
       group   => 'root',
       mode    => '0600', # Only root
-      notify  => Service['vnstat'],
-      require => Package['vnstat'],
+      notify  => Service[$package_name],
+      require => Package[$package_name],
     }
 
+    # Use the same suffix for the base daemon and monitoring fragments.
+    $default_fragment_suffix = 'config_default'
+
     # Place the base daemon settings before optional interface configuration fragments.
-    concat::fragment { 'vnstat_config_default':
-      target  => '/etc/vnstat.conf',
+    concat::fragment { "${package_name}_${default_fragment_suffix}":
+      target  => "/etc/${package_name}.conf",
       content => template('vnstat/vnstat.conf'),
       order   => '10',
     }
 
     # Check if logrotate package exists
     if (defined(Package['logrotate'])) {
-      basic_settings::io::logrotate { 'vnstat':
-        path           => '/var/log/vnstat/vnstat.log',
+      basic_settings::io::logrotate { $package_name:
+        path           => "/var/log/${package_name}/${package_name}.log",
         frequency      => 'weekly',
         compress_delay => true,
-        create_group   => 'vnstat',
-        create_user    => 'vnstat',
+        create_group   => $package_name,
+        create_user    => $package_name,
         rotate_copy    => true,
       }
     }
 
+    # Share the names used by related resources and their dependencies.
+    $monitoring_config_path = "/etc/${package_name}-monitoring.conf"
+
     # Create monitoring configuration from the default template and optional fragments.
-    concat { '/etc/vnstat-monitoring.conf':
+    concat { $monitoring_config_path:
       owner   => 'root',
       group   => 'root',
       mode    => '0600',
-      require => Package['vnstat'],
+      require => Package[$package_name],
     }
 
     # Store monitoring-only defaults separately so vnStat receives only native directives.
-    concat::fragment { 'vnstat_monitoring_config_default':
-      target  => '/etc/vnstat-monitoring.conf',
+    concat::fragment { "${package_name}_monitoring_${default_fragment_suffix}":
+      target  => $monitoring_config_path,
       content => template('vnstat/monitoring.conf'),
       order   => '10',
     }
@@ -174,17 +183,17 @@ class vnstat (
       # Prepare package names before constructing resource dependencies.
       $monitoring_required_packages = concat(
         $monitoring_packages,
-        ['vnstat'],
+        [$package_name],
       )
 
       # Register the check after its configuration and runtime packages are available.
-      basic_settings::monitoring::custom { 'vnstat_interfaces':
+      basic_settings::monitoring::custom { "${package_name}_interfaces":
         ensure   => present,
         template => 'vnstat/check_vnstat_interfaces',
         friendly => 'vnStat interfaces',
         timeout  => 60,
         require  => [
-          Concat['/etc/vnstat-monitoring.conf'],
+          Concat[$monitoring_config_path],
           Package[$monitoring_required_packages],
         ],
       }

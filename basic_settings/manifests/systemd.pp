@@ -31,10 +31,14 @@ class basic_settings::systemd (
     'install_options' => concat($install_options, ['--no-install-recommends', '--no-install-suggests']),
   })
 
+  # Share the names used by related resources and their dependencies.
+  $cron_package = 'systemd-cron'
+  $manager_name = 'systemd'
+
   # Include the additional package prerequisites for these resources.
   $required_packages = concat(
     $packages,
-    ['systemd'],
+    [$manager_name],
   )
 
   # Install packages
@@ -42,8 +46,8 @@ class basic_settings::systemd (
   package { [
       'dbus',
       'dbus-user-session',
-      'systemd',
-      'systemd-cron',
+      $manager_name,
+      $cron_package,
       'systemd-sysv',
       'libpam-systemd',
     ]:
@@ -54,7 +58,7 @@ class basic_settings::systemd (
   # Remove unnecessary packages
   package { ['anacron', 'cron']:
     ensure  => purged,
-    require => Package['systemd-cron'],
+    require => Package[$cron_package],
   }
 
   # Keep the shared refresh outside this class's ordering boundary so later service modules can notify it.
@@ -111,7 +115,7 @@ class basic_settings::systemd (
     unless   => "test \"\$(/bin/systemctl get-default)\" = ${default_target_unit_shell}",
     require  => [
       Package[$required_packages],
-      File["/etc/systemd/system/${cluster_id}-${default_target}.target"],
+      File["/etc/${manager_name}/system/${cluster_id}-${default_target}.target"],
     ],
   }
 }

@@ -66,22 +66,25 @@ define basic_settings::io::logrotate (
   Boolean                            $skip_empty     = true,
   Boolean                            $skip_missing   = true,
 ) {
+  # Share the names used by related resources and their dependencies.
+  $package_name = 'logrotate'
+
   # Check if logrotate package is not defined
-  if (!defined(Package['logrotate'])) {
-    package { 'logrotate':
+  if (!defined(Package[$package_name])) {
+    package { $package_name:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
   }
 
   # Check if this dir is not already managed by puppet
-  if (!defined(File['/etc/logrotate.d'])) {
-    file { '/etc/logrotate.d':
+  if (!defined(File["/etc/${package_name}.d"])) {
+    file { "/etc/${package_name}.d":
       ensure  => directory,
       owner   => 'root',
       group   => 'root',
       mode    => '0700',
-      require => Package['logrotate'],
+      require => Package[$package_name],
     }
   }
 
@@ -110,12 +113,12 @@ define basic_settings::io::logrotate (
   }
 
   # Create configuration
-  file { "/etc/logrotate.d/${title}":
+  file { "/etc/${package_name}.d/${title}":
     ensure  => $ensure,
     content => template('basic_settings/io/logrotate'),
     owner   => 'root',
     group   => 'root',
     mode    => '0600',
-    require => Package['logrotate'],
+    require => Package[$package_name],
   }
 }

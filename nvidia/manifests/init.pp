@@ -43,8 +43,11 @@ class nvidia (
   Integer[1] $pinning,
   Array      $install_options = [],
 ) {
+  # Build the related settings from their shared names.
+  $ubuntu = 'Ubuntu'
+
   # Keep the driver installation restricted to the Spark platform.
-  $platform_supported = $facts['os']['name'] == 'Ubuntu' and $facts['os']['release']['major'] == '24.04'
+  $platform_supported = $facts['os']['name'] == $ubuntu and $facts['os']['release']['major'] == '24.04'
     and $facts['os']['architecture'] in ['aarch64', 'arm64']
   if ($platform_supported) {
     # Provide the commands used by the guarded cleanup, also when this class is used independently.
@@ -72,8 +75,13 @@ class nvidia (
       $kernel_require = undef
     }
 
+    # Share the names used by related resources and their dependencies.
+    $nv_persistence_mode_package = 'nv-persistence-mode'
+    $persistenced_name = 'nvidia-persistenced'
+    $pinning_cleanup_exec = 'nvidia_pinning_cleanup'
+
     # Purge only replaced pin packages, including residual configuration, before selecting the requested pin.
-    exec { 'nvidia_pinning_cleanup':
+    exec { $pinning_cleanup_exec:
       command  => "${old_pin_query} | /usr/bin/xargs --no-run-if-empty /usr/bin/apt-get --yes purge --",
       onlyif   => "${old_pin_query} | /usr/bin/mawk 'END { exit (NR == 0) }'",
       provider => shell,
@@ -92,7 +100,7 @@ class nvidia (
         '--no-install-recommends',
         '--no-install-suggests',
       ]),
-      require         => Exec['nvidia_pinning_cleanup'],
+      require         => Exec[$pinning_cleanup_exec],
     }
 
     # Select the open headless driver from the same branch as the pinning package.
@@ -108,7 +116,7 @@ class nvidia (
     }
 
     # Install NVIDIA's Persistence Mode configuration after the selected headless driver and utilities.
-    package { 'nv-persistence-mode':
+    package { $nv_persistence_mode_package:
       ensure          => installed,
       provider        => apt,
       install_options => concat($install_options, ['--no-install-recommends', '--no-install-suggests']),
@@ -124,11 +132,11 @@ class nvidia (
       basic_settings::systemd::drop_in { 'nvidia_persistenced_dependency':
         target_unit => "${basic_settings::systemd::cluster_id}-system.target",
         unit        => {
-          'After' => 'nvidia-persistenced.service',
-          'Wants' => 'nvidia-persistenced.service',
+          'After' => "${persistenced_name}.service",
+          'Wants' => "${persistenced_name}.service",
         },
         require     => [
-          Package['nv-persistence-mode'],
+          Package[$nv_persistence_mode_package],
           Basic_settings::Systemd::Target["${basic_settings::systemd::cluster_id}-system"],
         ],
       }
@@ -138,12 +146,12 @@ class nvidia (
     }
 
     # Leave the running state unchanged because the new driver takes effect after the first planned reboot.
-    service { 'nvidia-persistenced':
+    service { $persistenced_name:
       ensure  => undef,
       enable  => $persistence_enable,
-      require => Package['nv-persistence-mode'],
+      require => Package[$nv_persistence_mode_package],
     }
   } else {
-    fail('The NVIDIA headless driver mapping requires Ubuntu 24.04 ARM64.')
+    fail("The NVIDIA headless driver mapping requires ${ubuntu} 24.04 ARM64.")
   }
 }

@@ -42,6 +42,11 @@ define rabbitmq::management::queue (
     $find = "/usr/sbin/rabbitmqadmin --config ${admin_config_path_shell} --format bash list queues | /usr/bin/grep ${name_shell}"
     $delete = "/usr/sbin/rabbitmqadmin --config ${admin_config_path_shell} delete queue ${name_arg_shell}"
 
+    # Share the names used by related resources and their dependencies.
+    $grep_package = 'grep'
+    $admin_cli_exec = 'rabbitmq_management_admin_cli'
+    $queue = 'rabbitmq_management_queue'
+
     case $ensure {
       'present': {
         # Get durable value
@@ -115,44 +120,48 @@ define rabbitmq::management::queue (
         $name_json_pattern_shell = stdlib::shell_escape("\"name\":\"${name}\"")
 
         # Create queue
-        exec { "rabbitmq_management_queue_${name}":
+        exec { "${queue}_${name}":
           command => $create_correct,
           unless  => $find,
           require => [
-            Package['grep'],
-            Exec['rabbitmq_management_admin_cli', "rabbitmq_management_vhost_${vhost_name}"],
+            Package[$grep_package],
+            Exec[$admin_cli_exec, "rabbitmq_management_vhost_${vhost_name}"],
           ],
         }
 
+        # Reuse the package titles in installation and dependency declarations.
+        $coreutils_package = 'coreutils'
+        $sed_name = 'sed'
+
         # Check if durable of the exchange is the same
-        exec { "rabbitmq_management_queue_${name}_durable":
+        exec { "${queue}_${name}_durable":
           command => "${delete} && ${create_correct}",
           unless  => "/usr/sbin/rabbitmqadmin --config ${admin_config_path_shell} list queues name durable | /usr/bin/grep ${name_shell} | /usr/bin/tr -d '[:blank:]' | /usr/bin/grep ${name_durable_pattern_shell}", # lint:ignore:140chars
           require => [
-            Package['coreutils', 'grep'],
-            Exec["rabbitmq_management_queue_${name}"],
+            Package[$coreutils_package, $grep_package],
+            Exec["${queue}_${name}"],
           ],
         }
 
         # Check if arguments of the exchange is the same
-        exec { "rabbitmq_management_queue_${name}_arguments":
+        exec { "${queue}_${name}_arguments":
           command => "${delete} && ${create_correct}",
-          unless  => "/usr/sbin/rabbitmqadmin --config ${admin_config_path_shell} --format raw_json list queues name arguments | sed 's/},{/'\\},\\\\n{'/g' | /usr/bin/grep ${name_json_pattern_shell} | /usr/bin/grep ${arguments_pattern_shell}", # lint:ignore:140chars
+          unless  => "/usr/sbin/rabbitmqadmin --config ${admin_config_path_shell} --format raw_json list queues name arguments | ${sed_name} 's/},{/'\\},\\\\n{'/g' | /usr/bin/grep ${name_json_pattern_shell} | /usr/bin/grep ${arguments_pattern_shell}", # lint:ignore:140chars
           require => [
-            Package['coreutils', 'grep', 'sed'],
-            Exec["rabbitmq_management_queue_${name}"],
+            Package[$coreutils_package, $grep_package, $sed_name],
+            Exec["${queue}_${name}"],
           ],
         }
       }
 
       'absent': {
         # Delete queue
-        exec { "rabbitmq_management_queue_${name}":
+        exec { "${queue}_${name}":
           onlyif  => $find,
           command => $delete,
           require => [
-            Package['grep'],
-            Exec['rabbitmq_management_admin_cli'],
+            Package[$grep_package],
+            Exec[$admin_cli_exec],
           ],
         }
       }

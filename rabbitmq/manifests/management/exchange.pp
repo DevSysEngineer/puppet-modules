@@ -34,6 +34,11 @@ define rabbitmq::management::exchange (
     $find = "/usr/sbin/rabbitmqadmin --config ${admin_config_path_shell} --format bash list exchanges | /usr/bin/grep ${name_shell}"
     $delete = "/usr/sbin/rabbitmqadmin --config ${admin_config_path_shell} delete exchange ${name_arg_shell}"
 
+    # Share the names used by related resources and their dependencies.
+    $grep_package = 'grep'
+    $admin_cli_exec = 'rabbitmq_management_admin_cli'
+    $exchange = 'rabbitmq_management_exchange'
+
     case $ensure {
       'present': {
         # Get vhost name
@@ -54,33 +59,33 @@ define rabbitmq::management::exchange (
         $create = "/usr/sbin/rabbitmqadmin --config ${admin_config_path_shell} ${vhost_option_shell} declare exchange ${name_arg_shell} ${type_arg_shell}" # lint:ignore:140chars
 
         # Create exchange
-        exec { "rabbitmq_management_exchange_${name}":
+        exec { "${exchange}_${name}":
           command => $create,
           unless  => $find,
           require => [
-            Package['grep'],
-            Exec['rabbitmq_management_admin_cli', "rabbitmq_management_vhost_${vhost_name}"],
+            Package[$grep_package],
+            Exec[$admin_cli_exec, "rabbitmq_management_vhost_${vhost_name}"],
           ],
         }
 
         # Check if type of the exchange is the same
-        exec { "rabbitmq_management_exchange_${name}_type":
+        exec { "${exchange}_${name}_type":
           command => "${delete} && ${create}",
           unless  => "/usr/sbin/rabbitmqadmin --config ${admin_config_path_shell} list exchanges name type | /usr/bin/grep ${name_shell} | /usr/bin/tr -d '[:blank:]' | /usr/bin/grep ${name_type_pattern_shell}", # lint:ignore:140chars
           require => [
-            Package['coreutils', 'grep'],
-            Exec["rabbitmq_management_exchange_${name}"],
+            Package['coreutils', $grep_package],
+            Exec["${exchange}_${name}"],
           ],
         }
       }
       'absent': {
         # Delete exchange
-        exec { "rabbitmq_management_exchange_${name}":
+        exec { "${exchange}_${name}":
           onlyif  => $find,
           command => $delete,
           require => [
-            Package['grep'],
-            Exec['rabbitmq_management_admin_cli'],
+            Package[$grep_package],
+            Exec[$admin_cli_exec],
           ],
         }
       }

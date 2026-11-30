@@ -23,8 +23,12 @@ class basic_settings::pro (
   # Get OS name
   case $facts['os']['name'] {
     'Ubuntu': {
+      # Share the names used by related resources and their dependencies.
+      $landscape_common_package = 'landscape-common'
+      $ubuntu_pro_client_name = 'ubuntu-pro-client'
+
       # Install advantage tools
-      $client_packages = ['ubuntu-advantage-tools', 'ubuntu-pro-client']
+      $client_packages = ['ubuntu-advantage-tools', $ubuntu_pro_client_name]
       package { $client_packages:
         ensure          => installed,
         install_options => ['--no-install-recommends', '--no-install-suggests'],
@@ -37,7 +41,7 @@ class basic_settings::pro (
         group   => 'root',
         mode    => '0600',
         replace => false,
-        require => Package['ubuntu-pro-client'],
+        require => Package[$ubuntu_pro_client_name],
       }
 
       # Check snap state
@@ -52,13 +56,13 @@ class basic_settings::pro (
       # Check if pro is enabled
       if ($enable and $monitoring_enable) {
         # Install monitoring tools
-        package { ['landscape-common']:
+        package { [$landscape_common_package]:
           ensure          => installed,
           install_options => ['--no-install-recommends', '--no-install-suggests'],
         }
       } else {
         # Remove monitoring tools
-        package { ['landscape-common']:
+        package { [$landscape_common_package]:
           ensure => purged,
         }
       }
@@ -74,7 +78,7 @@ class basic_settings::pro (
 
       # Check if logrotate package exists
       if (defined(Package['logrotate'])) {
-        basic_settings::io::logrotate { 'ubuntu-pro-client':
+        basic_settings::io::logrotate { $ubuntu_pro_client_name:
           path      => '/var/log/ubuntu-advantage*.log',
           frequency => 'monthly',
         }

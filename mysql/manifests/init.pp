@@ -76,7 +76,15 @@ class mysql (
 
   # Reuse the existing baseline selection for systemd settings and the monitoring template.
   $basic_settings_enable = defined(Class['basic_settings'])
-  $systemd_enable = defined(Package['systemd'])
+
+  # Share the names used by related resources and their dependencies.
+  $bzip2_package = 'bzip2'
+  $modern_version_profile = 'modern'
+  $profile_without_native_auth = 'modern_without_native'
+  $database_engine = 'mysql'
+  $systemd_package = 'systemd'
+
+  $systemd_enable = defined(Package[$systemd_package])
 
   # Resolve backup contact details and backend selection from available monitoring settings.
   $monitoring_enable = defined(Class['basic_settings::monitoring']);
@@ -118,7 +126,7 @@ class mysql (
   $automysqlbackup_values = {
     'encrypt'                       => 'no',
     'encrypt_password'              => '',
-    'mysql_dump_compression'        => 'bzip2',
+    'mysql_dump_compression'        => $bzip2_package,
     'mysql_dump_single_transaction' => 'yes',
     'mysql_dump_skip_lock_tables'   => 'yes',
   }
@@ -127,8 +135,8 @@ class mysql (
   $automysqlbackup_default = stdlib::merge($automysqlbackup_values, $automysqlbackup_settings)
 
   # Basic variable
-  $script_path = '/usr/local/lib/puppet/mysql-grant.sh'
-  $user_script_path = '/usr/local/lib/puppet/mysql-user.sh'
+  $script_path = "/usr/local/lib/puppet/${database_engine}-grant.sh"
+  $user_script_path = "/usr/local/lib/puppet/${database_engine}-user.sh"
 
   # Only an enabled, previously declared repository owns the effective series.
   if (defined(Class['basic_settings::packages::mysql']) and $basic_settings::packages::mysql::enable) {
@@ -150,9 +158,9 @@ class mysql (
 
   # Classify reviewed series once for root, user authentication and grant rendering.
   $version_profile = $version ? {
-    8.0     => 'modern',
-    8.4     => 'modern',
-    9.7     => 'modern_without_native',
+    8.0     => $modern_version_profile,
+    8.4     => $modern_version_profile,
+    9.7     => $profile_without_native_auth,
     5.7     => 'native',
     default => $version < 5.7 ? {
       true    => 'legacy',
@@ -163,16 +171,25 @@ class mysql (
   # Unknown modern series must not reach legacy account SQL or grant rendering.
   if ($version_profile != undef) {
     # Share modern account and grant behavior with every dependent resource and template.
-    $modern_accounts = $version_profile in ['modern', 'modern_without_native']
+    $modern_accounts = $version_profile in [$modern_version_profile, $profile_without_native_auth]
+
+    # Share the names used by related resources and their dependencies.
+    $auth_socket = 'auth_socket'
+    $automysqlbackup_name = 'automysqlbackup'
+    $coreutils_package = 'coreutils'
+    $dash_package = 'dash'
+    $grep_package = 'grep'
+    $mawk_package = 'mawk'
+    $client_package = 'mysql-client'
 
     # Account management, grants and backup encryption need these tools independently of monitoring.
     $management_packages = [
       'bash',
-      'coreutils',
-      'dash',
-      'grep',
-      'mawk',
-      'mysql-client',
+      $coreutils_package,
+      $dash_package,
+      $grep_package,
+      $mawk_package,
+      $client_package,
       'openssl',
       'sed',
     ]
@@ -182,22 +199,25 @@ class mysql (
     })
 
     # Do only the following steps when package name is mysql
-    if ($package_name == 'mysql') {
+    if ($package_name == $database_engine) {
       # Default file is different than normal install
-      $defaults_file = '/etc/mysql/mysql.conf.d/mysqld.cnf'
+      $defaults_file = "/etc/${database_engine}/${database_engine}.conf.d/mysqld.cnf"
 
       # Create list of packages that is suspicious
       $suspicious_packages = ['/usr/bin/mysql']
 
+      # Share the names used by related resources and their dependencies.
+      $server_name = 'mysql-server'
+
       # Install MySQL server
-      package { 'mysql-server':
+      package { $server_name:
         ensure          => present,
         install_options => ['--no-install-recommends', '--no-install-suggests'],
       }
 
       # Setup audit rules
       if (defined(Package['auditd'])) {
-        basic_settings::security::audit { 'mysql':
+        basic_settings::security::audit { $database_engine:
           rule_suspicious_packages => $suspicious_packages,
           rule_options             => ['-F auid!=unset'],
         }
@@ -211,14 +231,22 @@ class mysql (
           'ensure'          => 'installed',
           'install_options' => ['--no-install-recommends', '--no-install-suggests'],
         })
-        $hugetlb_required_packages = concat($hugetlb_packages, ['coreutils', 'dash', 'grep', 'mysql-server'])
+        $hugetlb_required_packages = concat($hugetlb_packages, [
+          $coreutils_package,
+          $dash_package,
+          $grep_package,
+          $server_name,
+        ])
+
+        # Share the names used by related resources and their dependencies.
+        $hugetlb_name = 'hugetlb'
 
         # Add the database user only after its group and command prerequisites are available.
-        exec { 'mysql_hugetlb':
-          unless  => '/bin/getent group hugetlb | /bin/cut -d: -f4 | /bin/grep -q mysql',
-          command => '/usr/sbin/usermod -a -G hugetlb mysql',
+        exec { "${database_engine}_${hugetlb_name}":
+          unless  => "/bin/getent group ${hugetlb_name} | /bin/cut -d: -f4 | /bin/grep -q ${database_engine}",
+          command => "/usr/sbin/usermod -a -G ${hugetlb_name} ${database_engine}",
           require => [
-            Group['hugetlb'],
+            Group[$hugetlb_name],
             Package[$hugetlb_required_packages],
           ],
         }
@@ -227,31 +255,35 @@ class mysql (
       # Disable automatic MySQL startup only when systemd owns service ordering.
       if ($systemd_enable) {
         # Disable MySQL server service
-        service { 'mysql':
+        service { $database_engine:
           ensure  => undef,
           enable  => false,
-          require => Package['mysql-server'],
+          require => Package[$server_name],
         }
 
         # Use the shared reload for unit changes without containing it in this class.
         include basic_settings::systemd::reload
 
+        # Share the names used by related resources and their dependencies.
+        $infinity = 'infinity'
+        $dependency_name = 'mysql_dependency'
+
         # Order the drop-in after its vendor unit, before the shared reload and FPM service management.
         if (defined(Class['php8::fpm'])) {
-          basic_settings::systemd::drop_in { "php8_${$php8::minor_version}_mysql_dependency":
+          basic_settings::systemd::drop_in { "php8_${$php8::minor_version}_${dependency_name}":
             target_unit => "php8.${$php8::minor_version}-fpm.service",
             unit        => {
-              'After'   => 'mysql.service',
-              'BindsTo' => 'mysql.service',
+              'After'   => "${database_engine}.service",
+              'BindsTo' => "${database_engine}.service",
             },
             require     => Package["php8.${php8::minor_version}-fpm"],
           }
         } elsif ($basic_settings_enable) {
           # Create drop in for services target
-          basic_settings::systemd::drop_in { 'mysql_dependency':
+          basic_settings::systemd::drop_in { $dependency_name:
             target_unit => "${basic_settings::cluster_id}-services.target",
             unit        => {
-              'BindsTo'   => 'mysql.service',
+              'BindsTo'   => "${database_engine}.service",
             },
             require     => Basic_settings::Systemd::Target["${basic_settings::cluster_id}-services"],
           }
@@ -269,49 +301,49 @@ class mysql (
         }
 
         # Create drop in for nginx service
-        basic_settings::systemd::drop_in { 'mysql_settings':
-          target_unit => 'mysql.service',
+        basic_settings::systemd::drop_in { "${database_engine}_settings":
+          target_unit => "${database_engine}.service",
           unit        => $unit,
           service     => {
-            'LimitNOFILE'  => 'infinity',
-            'LimitMEMLOCK' => 'infinity',
+            'LimitNOFILE'  => $infinity,
+            'LimitMEMLOCK' => $infinity,
             'Nice'         => "-${nice_level}",
           },
-          require     => Package['mysql-server'],
+          require     => Package[$server_name],
         }
 
         # Create drop in for puppet service
-        basic_settings::systemd::drop_in { 'puppet_mysql_dependency':
+        basic_settings::systemd::drop_in { "puppet_${dependency_name}":
           target_unit => 'puppet.service',
           unit        => {
-            'Wants' => 'mysql.service',
+            'Wants' => "${database_engine}.service",
           },
-          require     => Package['mysql-server'],
+          require     => Package[$server_name],
         }
       } else {
         # Enable service
-        service { 'mysql':
+        service { $database_engine:
           ensure  => true,
           enable  => true,
-          require => Package['mysql-server'],
+          require => Package[$server_name],
         }
       }
 
       # Create service check
       if ($monitoring_enable and $basic_settings::monitoring::package != 'none') {
         # Install the check tools and the selected systemd or process inspection interface.
-        $monitoring_packages = concat(['mysql-client'], $systemd_enable ? {
-          true    => ['systemd'],
+        $monitoring_packages = concat([$client_package], $systemd_enable ? {
+          true    => [$systemd_package],
           default => ['procps'],
         })
         stdlib::ensure_packages($monitoring_packages, {
           'ensure'          => 'installed',
           'install_options' => ['--no-install-recommends', '--no-install-suggests'],
         })
-        $monitoring_required_packages = concat($monitoring_packages, ['dash', 'mawk'])
+        $monitoring_required_packages = concat($monitoring_packages, [$dash_package, $mawk_package])
 
         # Register the check after its runtime packages.
-        basic_settings::monitoring::custom { 'mysql':
+        basic_settings::monitoring::custom { $database_engine:
           check   => template('mysql/check_mysql'),
           require => Package[$monitoring_required_packages],
         }
@@ -319,13 +351,13 @@ class mysql (
 
       # Check if logrotate package exists
       if (defined(Package['logrotate'])) {
-        basic_settings::io::logrotate { 'mysql-server':
-          path        => "/var/log/mysql.log\n/var/log/mysql/*log",
+        basic_settings::io::logrotate { $server_name:
+          path        => "/var/log/${database_engine}.log\n/var/log/${database_engine}/*log",
           frequency   => 'daily',
-          create_user => 'mysql',
+          create_user => $database_engine,
           rotate_post => join([
             'test -x /usr/bin/mysqladmin || exit 0',
-            'MYADMIN="/usr/bin/mysqladmin --defaults-file=/etc/mysql/debian.cnf"',
+            "MYADMIN=\"/usr/bin/mysqladmin --defaults-file=/etc/${database_engine}/debian.cnf\"",
             'if [ -z "$($MYADMIN ping 2>/dev/null)" ]; then',
             "\tif killall -q -s0 -umysql mysqld; then",
             "\t\texit 1",
@@ -338,25 +370,31 @@ class mysql (
       }
     } else {
       # Default file for normal install
-      $defaults_file = '/etc/mysql/debian.cnf'
+      $defaults_file = "/etc/${database_engine}/debian.cnf"
       $suspicious_packages = undef
     }
 
     # Install package for automysqlbackup
     case $automysqlbackup_default['mysql_dump_compression'] {
       'gzip': {
+        # Reuse the package titles in installation and dependency declarations.
+        $pigz_package = 'pigz'
+
         # Install package for automysqlbackup
-        if (!defined(Package['pigz'])) {
-          package { 'pigz':
+        if (!defined(Package[$pigz_package])) {
+          package { $pigz_package:
             ensure          => installed,
             install_options => ['--no-install-recommends', '--no-install-suggests'],
           }
         }
       }
-      'bzip2': {
+      $bzip2_package: {
+        # Reuse the package titles in installation and dependency declarations.
+        $pbzip2_package = 'pbzip2'
+
         # Install package for automysqlbackup
-        if (!defined(Package['pbzip2'])) {
-          package { 'pbzip2':
+        if (!defined(Package[$pbzip2_package])) {
+          package { $pbzip2_package:
             ensure          => installed,
             install_options => ['--no-install-recommends', '--no-install-suggests'],
           }
@@ -391,7 +429,7 @@ class mysql (
     }
 
     # Retire the helper's old private inputs and confirmation records without making backups.
-    file { '/usr/local/lib/puppet/mysql-users':
+    file { "/usr/local/lib/puppet/${database_engine}-users":
       ensure    => absent,
       force     => true,
       backup    => false,
@@ -412,7 +450,7 @@ class mysql (
     }
 
     # Set config file
-    file { '/etc/default/automysqlbackup.conf':
+    file { "/etc/default/${automysqlbackup_name}.conf":
       ensure    => file,
       content   => Sensitive.new(template('mysql/automysqlbackup.config')),
       backup    => false,
@@ -423,7 +461,7 @@ class mysql (
     }
 
     # Create automysqlbackup script
-    file { '/usr/local/sbin/automysqlbackup':
+    file { "/usr/local/sbin/${automysqlbackup_name}":
       ensure  => file,
       source  => 'puppet:///modules/mysql/automysqlbackup',
       owner   => 'root',
@@ -435,10 +473,10 @@ class mysql (
     # Use the same systemd selection for database backups, service settings, and monitoring.
     if ($systemd_enable) {
       # Create systemd service
-      basic_settings::systemd::service { 'automysqlbackup':
+      basic_settings::systemd::service { $automysqlbackup_name:
         description => 'Automysqlbackup service',
         service     => {
-          'ExecStart'               => '/usr/local/sbin/automysqlbackup',
+          'ExecStart'               => "/usr/local/sbin/${automysqlbackup_name}",
           'LockPersonality'         => 'true',
           'MemoryDenyWriteExecute'  => 'true',
           'Nice'                    => '19',
@@ -464,14 +502,14 @@ class mysql (
           'BindsTo' => "${package_name}.service",
         },
         enable      => false,
-        require     => File['/etc/default/automysqlbackup.conf', '/usr/local/sbin/automysqlbackup'],
+        require     => File["/etc/default/${automysqlbackup_name}.conf", "/usr/local/sbin/${automysqlbackup_name}"],
       }
 
       # Create systemd timer
       $timer_state = $basic_settings_enable ? { true => undef, default => 'running' }
 
       # Schedule the daily backup with the startup state selected for the host's service management.
-      basic_settings::systemd::timer { 'automysqlbackup':
+      basic_settings::systemd::timer { $automysqlbackup_name:
         description        => 'Automysqlbackup timer',
         monitoring_enable  => $monitoring_enable,
         monitoring_package => $monitoring_package,
@@ -488,10 +526,10 @@ class mysql (
       # Bind the backup timer to the shared services target when that target is available.
       if ($basic_settings_enable) {
         # Create drop in for services target
-        basic_settings::systemd::drop_in { 'automysqlbackup_dependency':
+        basic_settings::systemd::drop_in { "${automysqlbackup_name}_dependency":
           target_unit => "${basic_settings::cluster_id}-services.target",
           unit        => {
-            'BindsTo'   => 'automysqlbackup.timer',
+            'BindsTo'   => "${automysqlbackup_name}.timer",
           },
           require     => Basic_settings::Systemd::Target["${basic_settings::cluster_id}-services"],
         }
@@ -499,10 +537,10 @@ class mysql (
     }
 
     # Create mysql cnf
-    file { 'mysql_cnf':
-      path    => '/etc/mysql/mysql.cnf',
-      owner   => 'mysql',
-      group   => 'mysql',
+    file { "${database_engine}_cnf":
+      path    => "/etc/${database_engine}/${database_engine}.cnf",
+      owner   => $database_engine,
+      group   => $database_engine,
       mode    => '0600',
       content => template('mysql/mysql.cnf'),
     }
@@ -512,53 +550,57 @@ class mysql (
       # Explicit root plugins use the same modern account classification as users and grants.
       if ($root_authentication == undef or $modern_accounts) {
         # Socket authentication needs no password; every managed password mode requires one.
-        if ($root_authentication == 'auth_socket' or $root_password != undef) {
+        if ($root_authentication == $auth_socket or $root_password != undef) {
           # Share the option-file encoder with account credential checks without unwrapping in Puppet scope.
           $client_username = 'root'
           $client_password = $root_authentication ? {
-            'auth_socket' => undef,
+            $auth_socket => undef,
             default       => $root_password,
           }
+
+          # Use the same file titles when declaring and referencing managed files.
+          $localhost = 'localhost'
+          $debian_cnf_name = 'mysql_debian_cnf'
 
           # Create mysql user
           mysql::user { 'root':
             ensure   => present,
-            hostname => 'localhost',
+            hostname => $localhost,
             password => $client_password,
             username => 'root',
           }
 
           # Create config cnf
-          file { 'mysql_debian_cnf':
+          file { $debian_cnf_name:
             path      => $defaults_file,
             content   => Sensitive.new(template('mysql/debian.cnf', 'mysql/client.cnf')),
             backup    => false,
             show_diff => false,
-            owner     => 'mysql',
-            group     => 'mysql',
+            owner     => $database_engine,
+            group     => $database_engine,
             mode      => '0600', # Only readably for user mysql
             require   => Mysql::User['root'],
           }
 
           # Create debian cnf
-          if ($package_name == 'mysql') {
-            file { 'mysql_debian_cnf_extra':
-              path    => '/etc/mysql/debian.cnf',
-              owner   => 'mysql',
-              group   => 'mysql',
+          if ($package_name == $database_engine) {
+            file { "${debian_cnf_name}_extra":
+              path    => "/etc/${database_engine}/debian.cnf",
+              owner   => $database_engine,
+              group   => $database_engine,
               mode    => '0600',
               content => template('mysql/mysql.cnf'),
-              require => File['mysql_debian_cnf'],
+              require => File[$debian_cnf_name],
             }
           }
 
           # Set mysql grant for user root
           mysql::grant { 'root_privileges':
-            ensure       => present,
-            hostname     => 'localhost',
-            grant_option => true,
-            username     => 'root',
-            require      => File['mysql_debian_cnf'],
+            ensure            => present,
+            hostname          => $localhost,
+            with_grant_option => true,
+            username          => 'root',
+            require           => File[$debian_cnf_name],
           }
         } else {
           fail('mysql::root_authentication caching_sha2_password requires root_password')

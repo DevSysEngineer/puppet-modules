@@ -35,19 +35,23 @@ node 'web01.example.org' {
     require      => Class['php8'],
   }
 
+  # Share the names used by related resources and their dependencies.
+  $admin_name = 'admin'
+  $app_name = 'app'
+
   # Provide the default socket used by the application vhost below.
-  php8::fpm::pool { 'app':
+  php8::fpm::pool { $app_name:
     require => Package['php8.2-fpm'],
   }
 
   # Serve the application over HTTPS using its deployed certificate.
-  nginx::server { 'app.example.org':
-    docroot             => '/var/www/app.example.org',
+  nginx::server { "${app_name}.example.org":
+    docroot             => "/var/www/${app_name}.example.org",
     https_enable        => true,
     https_force         => true,
-    server_name         => 'app.example.org',
-    ssl_certificate     => '/etc/letsencrypt/live/app.example.org/fullchain.pem',
-    ssl_certificate_key => '/etc/letsencrypt/live/app.example.org/privkey.pem',
+    hostnames           => "${app_name}.example.org",
+    ssl_certificate     => "/etc/letsencrypt/live/${app_name}.example.org/fullchain.pem",
+    ssl_certificate_key => "/etc/letsencrypt/live/${app_name}.example.org/privkey.pem",
     require             => [
       Package['nginx'],
       Class['php8::fpm'],
@@ -56,18 +60,18 @@ node 'web01.example.org' {
 
   # Restrict SSH access to administration and deployment accounts using keys.
   class { 'ssh':
-    allow_users                   => ['admin', 'deploy'],
+    allow_users                   => [$admin_name, 'deploy'],
     password_authentication_users => [],
     permit_root_login             => false,
   }
 
   # Create the administrator account with credentials supplied by the profile.
-  basic_settings::login::user { 'admin':
+  basic_settings::login::user { $admin_name:
     gid             => 1001,
-    home            => '/home/admin',
+    home            => "/home/${admin_name}",
     password        => lookup('examples::site::password', Sensitive[String]),
     uid             => 1001,
-    authorized_keys => ['ssh-ed25519 AAAA... admin@example.org'],
+    authorized_keys => ["ssh-ed25519 AAAA... ${admin_name}@example.org"],
     require         => Class['basic_settings'],
   }
 }
@@ -114,28 +118,31 @@ node 'database01.example.org' {
     require                  => Class['basic_settings'],
   }
 
+  # Share the names used by related resources and their dependencies.
+  $database_account_name = 'app'
+
   # Create the schema before granting application access.
-  mysql::database { 'app':
+  mysql::database { $database_account_name:
     ensure  => present,
     require => Class['mysql'],
   }
 
   # Provision the application identity from protected Hiera data.
-  mysql::user { 'app':
+  mysql::user { $database_account_name:
     ensure   => present,
     password => lookup('mysql::app_password', Sensitive[String]),
-    username => 'app',
+    username => $database_account_name,
     require  => Class['mysql'],
   }
 
   # Grant access only after the application schema and identity exist.
-  mysql::grant { 'app':
+  mysql::grant { $database_account_name:
     ensure   => present,
-    database => 'app',
-    username => 'app',
+    database => $database_account_name,
+    username => $database_account_name,
     require  => [
-      Mysql::Database['app'],
-      Mysql::User['app'],
+      Mysql::Database[$database_account_name],
+      Mysql::User[$database_account_name],
     ],
   }
 }

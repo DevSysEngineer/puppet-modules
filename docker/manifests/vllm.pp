@@ -141,9 +141,13 @@ define docker::vllm (
     if ($ensure == 'present' and defined(Class['basic_settings::systemd'])) {
       # Reuse Docker's evaluation-time decision so declaration order cannot select a different backend here.
       $gpu_hardware = $docker::gpu_hardware
+
+      # Build the related settings from their shared names.
+      $openai = 'vllm-openai'
+
       $image_repository = $gpu_hardware ? {
-        'nvidia' => 'vllm/vllm-openai',
-        default  => 'vllm/vllm-openai-cpu',
+        'nvidia' => "vllm/${openai}",
+        default  => "vllm/${openai}-cpu",
       }
 
       # Image selection drives container rendering, monitoring, cache management and proxy routes together.
@@ -232,29 +236,32 @@ define docker::vllm (
                     $access_directives = []
                   }
 
+                  # Use the same proxy scheme in the related settings.
+                  $http = 'http'
+
                   # Forward authentication and streamed requests through the common proxy implementation.
                   docker::compose::proxy { $name:
-                    *                      => $compose_parameters,
-                    server_name            => $server_name,
-                    http_enable            => false,
-                    http3_enable           => false,
-                    ssl_certificate        => $ssl_certificate,
-                    ssl_certificate_key    => $ssl_certificate_key,
-                    client_max_body_size   => $client_max_body_size,
-                    directives             => $access_directives,
-                    proxy_routes           => $api_routes,
-                    proxy_scheme           => 'http',
-                    proxy_read_timeout     => "${proxy_timeout}s",
-                    proxy_websocket        => false,
-                    proxy_extra_directives => [
-                      'proxy_http_version 1.1;',
+                    *                    => $compose_parameters,
+                    server_name          => $server_name,
+                    http_enable          => false,
+                    http3_enable         => false,
+                    ssl_certificate      => $ssl_certificate,
+                    ssl_certificate_key  => $ssl_certificate_key,
+                    client_max_body_size => $client_max_body_size,
+                    directives           => $access_directives,
+                    routes               => $api_routes,
+                    scheme               => $http,
+                    read_timeout         => "${proxy_timeout}s",
+                    websocket            => false,
+                    extra_directives     => [
+                      "proxy_${http}_version 1.1;",
                       "proxy_send_timeout ${proxy_timeout}s;",
                       'proxy_buffering off;',
                       'proxy_request_buffering off;',
                       'proxy_set_header Connection "";',
-                      'proxy_set_header Authorization $http_authorization;',
+                      "proxy_set_header Authorization \$${http}_authorization;",
                     ],
-                    require                => Class['docker'],
+                    require              => Class['docker'],
                   }
                 } else {
                   # Local-only deployments use the same Compose settings without requiring Nginx.

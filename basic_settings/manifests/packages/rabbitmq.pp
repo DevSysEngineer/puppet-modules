@@ -31,8 +31,16 @@ class basic_settings::packages::rabbitmq (
   String              $os_name,
   String              $os_parent,
 ) {
+  # Share the names used by related resources and their dependencies.
+  $apt_name = 'apt'
+  $source_reload_exec = 'basic_settings_source_reload'
+  $package_rabbitmq_erlang_source_exec = 'package_rabbitmq_erlang_source'
+  $package_rabbitmq_server_source_exec = 'package_rabbitmq_server_source'
+  $erlang = 'rabbitmq-erlang'
+  $server = 'rabbitmq-server'
+
   # Provide the shell and source-list tools on both installation and removal paths.
-  $source_packages = ['apt', 'coreutils', 'dash']
+  $source_packages = [$apt_name, 'coreutils', 'dash']
   stdlib::ensure_packages($source_packages, {
     'ensure'          => 'installed',
     'install_options' => ['--no-install-recommends', '--no-install-suggests'],
@@ -41,26 +49,26 @@ class basic_settings::packages::rabbitmq (
   # Check if we need newer format for APT
   if ($deb_version == '822') {
     # Use separate deb822 source files for Erlang and RabbitMQ.
-    $file_erlang = '/etc/apt/sources.list.d/rabbitmq-erlang.sources'
-    $file_server = '/etc/apt/sources.list.d/rabbitmq-server.sources'
+    $file_erlang = "/etc/${apt_name}/sources.list.d/${erlang}.sources"
+    $file_server = "/etc/${apt_name}/sources.list.d/${server}.sources"
     $alternative = [
-      '/etc/apt/sources.list.d/rabbitmq-erlang.list',
-      '/etc/apt/sources.list.d/rabbitmq-server.list',
+      "/etc/${apt_name}/sources.list.d/${erlang}.list",
+      "/etc/${apt_name}/sources.list.d/${server}.list",
     ]
   } else {
     # Use separate one-line APT source files for Erlang and RabbitMQ.
-    $file_erlang = '/etc/apt/sources.list.d/rabbitmq-erlang.list'
-    $file_server = '/etc/apt/sources.list.d/rabbitmq-server.list'
+    $file_erlang = "/etc/${apt_name}/sources.list.d/${erlang}.list"
+    $file_server = "/etc/${apt_name}/sources.list.d/${server}.list"
     $alternative = [
-      '/etc/apt/sources.list.d/rabbitmq-erlang.sources',
-      '/etc/apt/sources.list.d/rabbitmq-server.sources',
+      "/etc/${apt_name}/sources.list.d/${erlang}.sources",
+      "/etc/${apt_name}/sources.list.d/${server}.sources",
     ]
   }
 
   # Keep every source-related exec behind alternative-format cleanup.
   $source_execs = [
-    'package_rabbitmq_erlang_source',
-    'package_rabbitmq_server_source',
+    $package_rabbitmq_erlang_source_exec,
+    $package_rabbitmq_server_source_exec,
   ]
 
   # Remove the unused source format on both lifecycle paths before any source exec refreshes APT.
@@ -68,15 +76,15 @@ class basic_settings::packages::rabbitmq (
     ensure  => absent,
     require => Package[$source_packages],
     before  => Exec[$source_execs],
-    notify  => Exec['basic_settings_source_reload'],
+    notify  => Exec[$source_reload_exec],
   }
 
   # Even cleanup without a source exec change must refresh APT after source handling has finished.
-  Exec[$source_execs] -> Exec['basic_settings_source_reload']
+  Exec[$source_execs] -> Exec[$source_reload_exec]
 
   # Set keys
-  $key_erlang = '/usr/share/keyrings/rabbitmq-erlang.gpg'
-  $key_server = '/usr/share/keyrings/rabbitmq-server.gpg'
+  $key_erlang = "/usr/share/keyrings/${erlang}.gpg"
+  $key_server = "/usr/share/keyrings/${server}.gpg"
 
   # Escape repository paths before using them in exec commands and guards.
   $file_erlang_shell = stdlib::shell_escape($file_erlang)
@@ -103,12 +111,12 @@ class basic_settings::packages::rabbitmq (
     # Get source
     if ($deb_version == '822') {
       # Render the Erlang and RabbitMQ repositories with their signing keys in deb822 format.
-      $source_erlang  = "Types: deb\\nURIs: https://deb1.rabbitmq.com/rabbitmq-erlang/${os_parent}/${os_name}\\nSuites: ${os_name}\\nComponents: main\\nSigned-By:${key_erlang}\\n" # lint:ignore:140chars
-      $source_server  = "Types: deb\\nURIs: https://deb1.rabbitmq.com/rabbitmq-server/${os_parent}/${os_name}\\nSuites: ${os_name}\\nComponents: main\\nSigned-By:${key_server}\\n" # lint:ignore:140chars
+      $source_erlang  = "Types: deb\\nURIs: https://deb1.rabbitmq.com/${erlang}/${os_parent}/${os_name}\\nSuites: ${os_name}\\nComponents: main\\nSigned-By:${key_erlang}\\n" # lint:ignore:140chars
+      $source_server  = "Types: deb\\nURIs: https://deb1.rabbitmq.com/${server}/${os_parent}/${os_name}\\nSuites: ${os_name}\\nComponents: main\\nSigned-By:${key_server}\\n" # lint:ignore:140chars
     } else {
       # Render the Erlang and RabbitMQ repositories with their signing keys in one-line APT format.
-      $source_erlang = "deb [signed-by=${key_erlang}] https://deb1.rabbitmq.com/rabbitmq-erlang/${os_parent}/${os_name} ${os_name} main\\n"
-      $source_server = "deb [signed-by=${key_server}] https://deb1.rabbitmq.com/rabbitmq-server/${os_parent}/${os_name} ${os_name} main\\n"
+      $source_erlang = "deb [signed-by=${key_erlang}] https://deb1.rabbitmq.com/${erlang}/${os_parent}/${os_name} ${os_name} main\\n"
+      $source_server = "deb [signed-by=${key_server}] https://deb1.rabbitmq.com/${server}/${os_parent}/${os_name} ${os_name} main\\n"
     }
 
     # Escape generated repo content as literal newline sequences before the shell writes it.
@@ -116,7 +124,7 @@ class basic_settings::packages::rabbitmq (
     $source_server_shell = stdlib::shell_escape("# Managed by puppet\\n${source_server}")
 
     # Install Rabbitmq erlang repo
-    exec { 'package_rabbitmq_erlang_source':
+    exec { $package_rabbitmq_erlang_source_exec:
       provider => shell,
       command  => "/usr/bin/printf %b ${source_erlang_shell} > ${file_erlang_shell}; /usr/bin/curl -fsSL https://keys.openpgp.org/vks/v1/by-fingerprint/0A9AF2115F4687BD29803A206B73A36E6026DFCA | gpg --dearmor | tee ${key_erlang_shell} >/dev/null; chmod 644 ${key_erlang_shell}; /usr/bin/apt-get update", # lint:ignore:140chars
       unless   => "test -e ${file_erlang_shell} && printf %b ${source_erlang_shell} | /usr/bin/cmp -s - ${file_erlang_shell}", # lint:ignore:140chars
@@ -124,7 +132,7 @@ class basic_settings::packages::rabbitmq (
     }
 
     # Install Rabbitmq server repo
-    exec { 'package_rabbitmq_server_source':
+    exec { $package_rabbitmq_server_source_exec:
       provider => shell,
       command  => "/usr/bin/printf %b ${source_server_shell} > ${file_server_shell}; /usr/bin/curl -fsSL https://keys.openpgp.org/vks/v1/by-fingerprint/0A9AF2115F4687BD29803A206B73A36E6026DFCA | gpg --dearmor | tee ${key_server_shell} >/dev/null; chmod 644 ${key_server_shell}; /usr/bin/apt-get update", # lint:ignore:140chars
       unless   => "test -e ${file_server_shell} && printf %b ${source_server_shell} | /usr/bin/cmp -s - ${file_server_shell}", # lint:ignore:140chars
@@ -132,7 +140,7 @@ class basic_settings::packages::rabbitmq (
     }
   } else {
     # Remove Rabbitmq erlang repo
-    exec { 'package_rabbitmq_erlang_source':
+    exec { $package_rabbitmq_erlang_source_exec:
       provider => shell,
       command  => "/usr/bin/rm ${file_erlang_shell} && /usr/bin/apt-get update",
       onlyif   => "test -e ${file_erlang_shell}",
@@ -140,7 +148,7 @@ class basic_settings::packages::rabbitmq (
     }
 
     # Remove Rabbitmq server repo
-    exec { 'package_rabbitmq_server_source':
+    exec { $package_rabbitmq_server_source_exec:
       provider => shell,
       command  => "/usr/bin/rm ${file_server_shell} && /usr/bin/apt-get update",
       onlyif   => "test -e ${file_server_shell}",

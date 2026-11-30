@@ -31,8 +31,15 @@ class basic_settings::packages::sury (
   String              $os_name,
   String              $os_parent,
 ) {
+  # Share the names used by related resources and their dependencies.
+  $apt_name = 'apt'
+  $source_reload_exec = 'basic_settings_source_reload'
+  $debsuryorg_archive_keyring = 'debsuryorg-archive-keyring'
+  $package_sury_source_exec = 'package_sury_source'
+  $php = 'sury_php'
+
   # Provide the shell and source-list tools on both installation and removal paths.
-  $source_packages = ['apt', 'coreutils', 'dash']
+  $source_packages = [$apt_name, 'coreutils', 'dash']
   stdlib::ensure_packages($source_packages, {
     'ensure'          => 'installed',
     'install_options' => ['--no-install-recommends', '--no-install-suggests'],
@@ -41,27 +48,27 @@ class basic_settings::packages::sury (
   # Check if we need newer format for APT
   if ($deb_version == '822') {
     # Use the .sources filename for a deb822 repository definition.
-    $file = '/etc/apt/sources.list.d/sury_php.sources'
-    $alternative = '/etc/apt/sources.list.d/sury_php.list'
+    $file = "/etc/${apt_name}/sources.list.d/${php}.sources"
+    $alternative = "/etc/${apt_name}/sources.list.d/${php}.list"
   } else {
     # Use the .list filename for a one-line APT repository definition.
-    $file = '/etc/apt/sources.list.d/sury_php.list'
-    $alternative = '/etc/apt/sources.list.d/sury_php.sources'
+    $file = "/etc/${apt_name}/sources.list.d/${php}.list"
+    $alternative = "/etc/${apt_name}/sources.list.d/${php}.sources"
   }
 
   # Remove the unused source format on both lifecycle paths before any source exec refreshes APT.
   file { $alternative:
     ensure  => absent,
     require => Package[$source_packages],
-    before  => Exec['package_sury_source'],
-    notify  => Exec['basic_settings_source_reload'],
+    before  => Exec[$package_sury_source_exec],
+    notify  => Exec[$source_reload_exec],
   }
 
   # Even cleanup without a source exec change must refresh APT after source handling has finished.
-  Exec['package_sury_source'] -> Exec['basic_settings_source_reload']
+  Exec[$package_sury_source_exec] -> Exec[$source_reload_exec]
 
   # Set keyrings file
-  $key = '/usr/share/keyrings/debsuryorg-archive-keyring.gpg'
+  $key = "/usr/share/keyrings/${debsuryorg_archive_keyring}.gpg"
 
   # Escape repository paths before using them in exec commands and guards.
   $file_shell = stdlib::shell_escape($file)
@@ -69,6 +76,9 @@ class basic_settings::packages::sury (
 
   # Check if enabled
   if ($enable) {
+    # Reuse the package titles in installation and dependency declarations.
+    $dpkg_name = 'dpkg'
+
     # Install the download and signing tools only while this repository is enabled.
     $repository_packages = [
       'apt-transport-https',
@@ -76,7 +86,7 @@ class basic_settings::packages::sury (
       'ca-certificates',
       'curl',
       'diffutils',
-      'dpkg',
+      $dpkg_name,
     ]
     stdlib::ensure_packages($repository_packages, {
       'ensure'          => 'installed',
@@ -100,11 +110,11 @@ class basic_settings::packages::sury (
     $source_shell = stdlib::shell_escape("# Managed by puppet\\n${source}")
 
     # Install the archive keyring through a root-only tempfile and always clean it up on exit.
-    $source_install_script = "set -e; umask 077; tmpfile=\$(/usr/bin/mktemp /root/debsuryorg-archive-keyring.XXXXXX.deb) || exit 1; trap \"rm -f \\\"\$tmpfile\\\"\" EXIT; /usr/bin/curl -fsSL https://packages.sury.org/debsuryorg-archive-keyring.deb -o \"\$tmpfile\"; dpkg -i \"\$tmpfile\"; /usr/bin/printf %b ${source_shell} > ${file_shell}; /usr/bin/apt-get update" # lint:ignore:140chars
+    $source_install_script = "set -e; umask 077; tmpfile=\$(/usr/bin/mktemp /root/${debsuryorg_archive_keyring}.XXXXXX.deb) || exit 1; trap \"rm -f \\\"\$tmpfile\\\"\" EXIT; /usr/bin/curl -fsSL https://packages.sury.org/${debsuryorg_archive_keyring}.deb -o \"\$tmpfile\"; ${dpkg_name} -i \"\$tmpfile\"; /usr/bin/printf %b ${source_shell} > ${file_shell}; /usr/bin/apt-get update" # lint:ignore:140chars
 
     # Reuse the Debian installation for both platforms and migrate existing source content before refreshing APT.
     $source_install_script_shell = stdlib::shell_escape($source_install_script)
-    exec { 'package_sury_source':
+    exec { $package_sury_source_exec:
       provider => shell,
       command  => "/usr/bin/bash -c ${source_install_script_shell}",
       unless   => "test -s ${key_shell} && printf %b ${source_shell} | /usr/bin/cmp -s - ${file_shell}",
@@ -112,7 +122,7 @@ class basic_settings::packages::sury (
     }
   } else {
     # Remove sury php repo
-    exec { 'package_sury_source':
+    exec { $package_sury_source_exec:
       provider => shell,
       command  => "/usr/bin/rm ${file_shell} && /usr/bin/apt-get update",
       onlyif   => "test -e ${file_shell}",

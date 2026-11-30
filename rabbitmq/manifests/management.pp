@@ -60,17 +60,28 @@ class rabbitmq::management (
   Integer          $ssl_port            = 15671,
   Optional[String] $ssl_protocols       = undef,
 ) {
+  # Share the names used by related resources and their dependencies.
+  $broker_name = 'rabbitmq'
+
   # Require the RabbitMQ parent before configuring its management interface.
   if (defined(Class['rabbitmq'])) {
+    # Share the names used by related resources and their dependencies.
+    $guest_name = 'guest'
+    $python3_package = 'python3'
+    $admin_cli_exec = 'rabbitmq_management_admin_cli'
+    $plugin_name = 'rabbitmq_management'
+    $plugin_guest_exec = 'rabbitmq_management_plugin_guest'
+    $server_name = 'rabbitmq-server'
+
     # Delete guest user
-    exec { 'rabbitmq_management_plugin_guest':
-      command     => '/usr/sbin/rabbitmqctl --quiet delete_user guest',
+    exec { $plugin_guest_exec:
+      command     => "/usr/sbin/rabbitmqctl --quiet delete_user ${guest_name}",
       refreshonly => true,
     }
 
     # Setup the plugin
-    rabbitmq::plugin { 'rabbitmq_management':
-      notify_target => Exec['rabbitmq_management_plugin_guest'],
+    rabbitmq::plugin { $plugin_name:
+      notify_target => Exec[$plugin_guest_exec],
     }
 
     # Set some values
@@ -137,14 +148,14 @@ class rabbitmq::management (
     }
 
     # Create management config file
-    file { '/etc/rabbitmq/conf.d/management.conf':
+    file { "/etc/${broker_name}/conf.d/management.conf":
       ensure  => file,
       content => template('rabbitmq/management.conf'),
-      owner   => 'rabbitmq',
-      group   => 'rabbitmq',
+      owner   => $broker_name,
+      group   => $broker_name,
       mode    => '0600',
-      notify  => Service['rabbitmq-server'],
-      require => File['rabbitmq_config_dir'],
+      notify  => Service[$server_name],
+      require => File["${broker_name}_config_dir"],
     }
 
     # Create default vost
@@ -155,7 +166,7 @@ class rabbitmq::management (
     # Check if we need to install admin plugin
     if ($admin_enable) {
       # The downloaded rabbitmqadmin CLI uses Python 3.
-      $admin_packages = ['curl', 'python3']
+      $admin_packages = ['curl', $python3_package]
 
       stdlib::ensure_packages($admin_packages, {
         'ensure'          => 'installed',
@@ -163,37 +174,40 @@ class rabbitmq::management (
       })
 
       # Enable guest account
-      rabbitmq::management::user { 'guest':
+      rabbitmq::management::user { $guest_name:
         password => $admin_password,
         tags     => ['administrator'],
-        require  => Rabbitmq::Plugin['rabbitmq_management'],
+        require  => Rabbitmq::Plugin[$plugin_name],
       }
 
       # Grant the management account access to the default vhost after creating the account.
-      rabbitmq::management::user::permissions { 'guest_default':
-        user => 'guest',
+      rabbitmq::management::user::permissions { "${guest_name}_default":
+        user => $guest_name,
       }
 
+      # Use the same file titles when declaring and referencing managed files.
+      $admin_config_file_title = 'rabbitmq_management_admin_config'
+
       # Create admin config file
-      file { 'rabbitmq_management_admin_config':
+      file { $admin_config_file_title:
         ensure  => file,
         path    => $admin_config_path,
         content => Sensitive.new(template('rabbitmq/rabbitmqadmin.conf')),
-        owner   => 'rabbitmq',
-        group   => 'rabbitmq',
+        owner   => $broker_name,
+        group   => $broker_name,
         mode    => '0600',
       }
 
       # Install admin plugin
       # Escape the local rabbitmqadmin URL before passing it to curl.
       $admin_cli_url_shell = stdlib::shell_escape("http://127.0.0.1:${port}/cli/rabbitmqadmin")
-      exec { 'rabbitmq_management_admin_cli':
+      exec { $admin_cli_exec:
         provider => shell,
         command  => "/usr/bin/curl -fsSL ${admin_cli_url_shell} -o /usr/sbin/rabbitmqadmin && /usr/bin/chmod +x /usr/sbin/rabbitmqadmin",
         unless   => 'test -e /usr/sbin/rabbitmqadmin',
         require  => [
           Package[$admin_packages],
-          File['rabbitmq_management_admin_config'],
+          File[$admin_config_file_title],
         ],
       }
 
@@ -214,8 +228,8 @@ class rabbitmq::management (
       # Order optional management inspection after the CLI installation.
       $monitoring_admin_require = $admin_enable ? {
         true    => [
-          Exec['rabbitmq_management_admin_cli'],
-          Package['python3'],
+          Exec[$admin_cli_exec],
+          Package[$python3_package],
         ],
         default => [],
       }
@@ -236,11 +250,11 @@ class rabbitmq::management (
       # Include the broker before combining package references with optional admin dependencies.
       $monitoring_required_packages = concat(
         $monitoring_packages,
-        ['rabbitmq-server'],
+        [$server_name],
       )
 
       # Register the check after its runtime packages.
-      basic_settings::monitoring::custom { 'rabbitmq':
+      basic_settings::monitoring::custom { $broker_name:
         ensure   => present,
         check    => template('rabbitmq/check_rabbitmq'),
         friendly => 'RabbitMQ',
@@ -253,12 +267,12 @@ class rabbitmq::management (
 
     # Setup audit rules
     if (defined(Package['auditd'])) {
-      basic_settings::security::audit { 'rabbitmq_management':
+      basic_settings::security::audit { $plugin_name:
         rule_suspicious_packages => $suspicious_packages,
         rule_options             => ['-F auid!=unset'],
       }
     }
   } else {
-    fail('The rabbitmq class must be included before using the rabbitmq::management class.')
+    fail("The ${broker_name} class must be included before using the rabbitmq::management class.")
   }
 }

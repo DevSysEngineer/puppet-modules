@@ -36,16 +36,23 @@ class rabbitmq (
     'ensure'          => 'installed',
     'install_options' => ['--no-install-recommends', '--no-install-suggests'],
   })
-  $required_packages = concat($command_packages, ['erlang-base'])
+
+  # Share the names used by related resources and their dependencies.
+  $erlang_base_package = 'erlang-base'
+  $rabbitmq = 'rabbitmq'
+  $config_dir_file_title = 'rabbitmq_config_dir'
+  $server_name = 'rabbitmq-server'
+
+  $required_packages = concat($command_packages, [$erlang_base_package])
 
   # Install erlang
-  package { 'erlang-base':
+  package { $erlang_base_package:
     ensure          => installed,
     install_options => ['--no-install-recommends', '--no-install-suggests'],
   }
 
   # Install rabbitmq
-  package { 'rabbitmq-server':
+  package { $server_name:
     ensure          => installed,
     install_options => ['--no-install-recommends', '--no-install-suggests'],
     require         => Package[$required_packages],
@@ -54,10 +61,10 @@ class rabbitmq (
   # Disable service
   if ($systemd_enable) {
     # Disable service
-    service { 'rabbitmq-server':
+    service { $server_name:
       ensure  => undef,
       enable  => false,
-      require => Package['rabbitmq-server'],
+      require => Package[$server_name],
     }
 
     # Use the shared reload for unit changes without containing it in this class.
@@ -65,10 +72,10 @@ class rabbitmq (
 
     # Create drop in for x target
     if (defined(Class['basic_settings::systemd'])) {
-      basic_settings::systemd::drop_in { 'rabbitmq_dependency':
+      basic_settings::systemd::drop_in { "${rabbitmq}_dependency":
         target_unit => "${basic_settings::systemd::cluster_id}-${target}.target",
         unit        => {
-          'BindsTo'   => 'rabbitmq-server.service',
+          'BindsTo'   => "${server_name}.service",
         },
         require     => Basic_settings::Systemd::Target["${basic_settings::systemd::cluster_id}-${target}"],
       }
@@ -86,8 +93,8 @@ class rabbitmq (
     }
 
     # Create drop in for nginx service
-    basic_settings::systemd::drop_in { 'rabbitmq_settings':
-      target_unit => 'rabbitmq-server.service',
+    basic_settings::systemd::drop_in { "${rabbitmq}_settings":
+      target_unit => "${server_name}.service",
       unit        => $unit,
       service     => {
         'LimitNOFILE'             => $limit_file,
@@ -105,48 +112,48 @@ class rabbitmq (
         'SystemCallArchitectures' => 'native',
         'UMask'                   => '0077',
       },
-      require     => Package['rabbitmq-server'],
+      require     => Package[$server_name],
     }
   } else {
     # Enable service
-    service { 'rabbitmq-server':
+    service { $server_name:
       ensure  => true,
       enable  => true,
-      require => Package['rabbitmq-server'],
+      require => Package[$server_name],
     }
   }
 
   # Create config directory
-  file { 'rabbitmq_config_dir':
+  file { $config_dir_file_title:
     ensure  => directory,
-    path    => '/etc/rabbitmq/conf.d',
+    path    => "/etc/${rabbitmq}/conf.d",
     purge   => true,
     force   => true,
     recurse => true,
-    owner   => 'rabbitmq',
-    group   => 'rabbitmq',
+    owner   => $rabbitmq,
+    group   => $rabbitmq,
     mode    => '0600',
-    require => Package['rabbitmq-server'],
+    require => Package[$server_name],
   }
 
   # Create deprecated_features conf
-  file { '/etc/rabbitmq/conf.d/deprecated_features.conf':
+  file { "/etc/${rabbitmq}/conf.d/deprecated_features.conf":
     ensure  => file,
     content => template('rabbitmq/deprecated_features.conf'),
-    owner   => 'rabbitmq',
-    group   => 'rabbitmq',
+    owner   => $rabbitmq,
+    group   => $rabbitmq,
     mode    => '0600',
-    notify  => Service['rabbitmq-server'],
-    require => File['rabbitmq_config_dir'],
+    notify  => Service[$server_name],
+    require => File[$config_dir_file_title],
   }
 
   # Create ssl directory
-  file { 'rabbitmq_ssl':
+  file { "${rabbitmq}_ssl":
     ensure  => directory,
-    path    => '/etc/rabbitmq/ssl',
-    owner   => 'rabbitmq',
-    group   => 'rabbitmq',
+    path    => "/etc/${rabbitmq}/ssl",
+    owner   => $rabbitmq,
+    group   => $rabbitmq,
     mode    => '0700',
-    require => Package['rabbitmq-server'],
+    require => Package[$server_name],
   }
 }

@@ -82,11 +82,20 @@ class gitlab (
   # Share installer package prerequisites across both installation-directory layouts.
   $installer_packages = ['apt', 'dash', 'dpkg', 'grep']
 
+  # Share the names used by related resources and their dependencies.
+  $install_exec = 'gitlab_install'
+  $app_name = 'gitlab'
+  $systemd_name = 'systemd'
+
   # Check if installation dir is given
   if ($install_dir != undef) {
     # Create ssl directory
     $install_dir_correct = $install_dir
-    file { 'gitlab_install_dir':
+
+    # Use the same file titles when declaring and referencing managed files.
+    $install_dir_file_title = 'gitlab_install_dir'
+
+    file { $install_dir_file_title:
       ensure => directory,
       path   => $install_dir,
       owner  => 'root',
@@ -95,23 +104,23 @@ class gitlab (
     }
 
     # Create symlink
-    file { '/opt/gitlab':
+    file { "/opt/${app_name}":
       ensure  => 'link',
       owner   => 'root',
       group   => 'root',
       target  => $install_dir,
       force   => true,
-      require => File['gitlab_install_dir'],
+      require => File[$install_dir_file_title],
     }
 
     # Set requirements
     $requirements = [
-      File['/opt/gitlab'],
+      File["/opt/${app_name}"],
       Package[$installer_packages],
     ]
   } else {
     # Set requirements
-    $install_dir_correct = '/opt/gitlab'
+    $install_dir_correct = "/opt/${app_name}"
     $requirements = [
       Package[$installer_packages],
     ]
@@ -121,10 +130,10 @@ class gitlab (
   $root_email_correct_shell = stdlib::shell_escape($root_email_correct)
   $root_password_shell = stdlib::shell_escape($root_password)
   $external_url_shell = stdlib::shell_escape("http://${server_fdqn_correct}")
-  $gitlab_install_script = "GITLAB_ROOT_EMAIL=${root_email_correct_shell} GITLAB_ROOT_PASSWORD=${root_password_shell} EXTERNAL_URL=${external_url_shell} /usr/bin/apt-get install gitlab-ee" # lint:ignore:140chars
+  $install_script = "GITLAB_ROOT_EMAIL=${root_email_correct_shell} GITLAB_ROOT_PASSWORD=${root_password_shell} EXTERNAL_URL=${external_url_shell} /usr/bin/apt-get install ${app_name}-ee" # lint:ignore:140chars
 
   # Escape the complete install script before passing it to sh -c.
-  $gitlab_install_script_shell = stdlib::shell_escape($gitlab_install_script)
+  $install_script_shell = stdlib::shell_escape($install_script)
 
   # The installer supplies the commands used by the GitLab check.
   stdlib::ensure_packages($installer_packages, {
@@ -133,42 +142,45 @@ class gitlab (
   })
 
   # Check if gitlab is installed exists
-  exec { 'gitlab_install':
-    command => Sensitive.new("/bin/sh -c ${gitlab_install_script_shell}"),
-    unless  => '/usr/bin/dpkg -l | /usr/bin/grep gitlab-ee',
+  exec { $install_exec:
+    command => Sensitive.new("/bin/sh -c ${install_script_shell}"),
+    unless  => "/usr/bin/dpkg -l | /usr/bin/grep ${app_name}-ee",
     timeout => 0,
     require => $requirements,
   }
 
   # Create ssl directory
-  file { 'gitlab_ssl':
+  file { "${app_name}_ssl":
     ensure  => directory,
-    path    => '/etc/gitlab/ssl',
+    path    => "/etc/${app_name}/ssl",
     owner   => 'root',
     group   => 'root',
     mode    => '0700',
-    require => Exec['gitlab_install'],
+    require => Exec[$install_exec],
   }
 
   # Register the GitLab unit reload only when the systemd package dependency exists.
-  if (defined(Package['systemd'])) {
+  if (defined(Package[$systemd_name])) {
     # Use the shared reload for unit changes without containing it in this class.
     include basic_settings::systemd::reload
+
+    # Use the service names consistently in configuration and resource references.
+    $runsvdir_name = 'gitlab-runsvdir'
 
     # Check if basic settings is defined
     if ($basic_settings_enable) {
       # Disable Gitlab service
-      service { 'gitlab-runsvdir':
+      service { $runsvdir_name:
         ensure  => undef,
         enable  => false,
-        require => Exec['gitlab_install'],
+        require => Exec[$install_exec],
       }
 
       # Create drop in for services target
-      basic_settings::systemd::drop_in { 'gitlab_dependency':
+      basic_settings::systemd::drop_in { "${app_name}_dependency":
         target_unit => "${basic_settings::cluster_id}-services.target",
         unit        => {
-          'BindsTo'   => 'gitlab-runsvdir.service',
+          'BindsTo'   => "${runsvdir_name}.service",
         },
         require     => Basic_settings::Systemd::Target["${basic_settings::cluster_id}-services"],
       }
@@ -186,13 +198,13 @@ class gitlab (
     }
 
     # Create drop in for nginx service
-    basic_settings::systemd::drop_in { 'gitlab_settings':
-      target_unit => 'gitlab-runsvdir.service',
+    basic_settings::systemd::drop_in { "${app_name}_settings":
+      target_unit => "${runsvdir_name}.service",
       unit        => $unit,
       service     => {
         'Nice'          => "-${nice_level}",
       },
-      require     => Exec['gitlab_install'],
+      require     => Exec[$install_exec],
     }
   }
 
@@ -207,13 +219,13 @@ class gitlab (
     })
 
     # Register the check after its runtime packages.
-    basic_settings::monitoring::custom { 'gitlab':
+    basic_settings::monitoring::custom { $app_name:
       template => 'gitlab/check_gitlab',
       friendly => 'GitLab',
       timeout  => 300,
       interval => 600,
       require  => [
-        Exec['gitlab_install'],
+        Exec[$install_exec],
         Package[$monitoring_packages],
       ],
     }
@@ -221,15 +233,15 @@ class gitlab (
 
   # Setup audit rules
   if (defined(Package['auditd'])) {
-    basic_settings::security::audit { 'gitlab_exclude':
+    basic_settings::security::audit { "${app_name}_exclude":
       rules   => [
         # GitLab's bundled Prometheus periodically probes TSDB metadata; interrupted reads in that data directory are expected.
-        '-a never,exit -F arch=b32 -S open,openat,open_by_handle_at -F dir=/var/opt/gitlab/prometheus/data -F exe=/usr/local/lib/gitlab/embedded/bin/prometheus -F gid=gitlab-prometheus -F success=0', # lint:ignore:140chars
-        '-a never,exit -F arch=b64 -S openat,openat2,open_by_handle_at -F dir=/var/opt/gitlab/prometheus/data -F exe=/usr/local/lib/gitlab/embedded/bin/prometheus -F gid=gitlab-prometheus -F success=0', # lint:ignore:140chars
+        "-a never,exit -F arch=b32 -S open,openat,open_by_handle_at -F dir=/var/opt/${app_name}/prometheus/data -F exe=/usr/local/lib/${app_name}/embedded/bin/prometheus -F gid=${app_name}-prometheus -F success=0", # lint:ignore:140chars
+        "-a never,exit -F arch=b64 -S openat,openat2,open_by_handle_at -F dir=/var/opt/${app_name}/prometheus/data -F exe=/usr/local/lib/${app_name}/embedded/bin/prometheus -F gid=${app_name}-prometheus -F success=0", # lint:ignore:140chars
 
         # User-systemd setup for the GitLab account creates runtime markers, transient xattrs, and mount probes.
-        '-a never,exit -F arch=b32 -S mknodat,mount,umount2,chmod,fchmod,fchmodat,chown,fchown,fchownat,setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F exe=/usr/lib/systemd/systemd -F auid=git -F uid=git -F gid=git', # lint:ignore:140chars
-        '-a never,exit -F arch=b64 -S mknodat,mount,umount2,fchmod,fchmodat,fchown,fchownat,setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F exe=/usr/lib/systemd/systemd -F auid=git -F uid=git -F gid=git', # lint:ignore:140chars
+        "-a never,exit -F arch=b32 -S mknodat,mount,umount2,chmod,fchmod,fchmodat,chown,fchown,fchownat,setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F exe=/usr/lib/${systemd_name}/${systemd_name} -F auid=git -F uid=git -F gid=git", # lint:ignore:140chars
+        "-a never,exit -F arch=b64 -S mknodat,mount,umount2,fchmod,fchmodat,fchown,fchownat,setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F exe=/usr/lib/${systemd_name}/${systemd_name} -F auid=git -F uid=git -F gid=git", # lint:ignore:140chars
 
         # GitLab SSH sessions call systemctl for user-manager state checks; systemd-owned configuration writes remain audited.
         '-a never,exit -F arch=b32 -F exe=/usr/bin/systemctl -F auid=git',
@@ -240,25 +252,25 @@ class gitlab (
         '-a never,exit -F arch=b64 -S execve -F auid=git -F uid=root -F euid=root -F gid=root',
 
         # Prometheus reads kernel time-discipline state for its own metrics, which otherwise trips the baseline time-change audit rule.
-        '-a never,exit -F arch=b32 -S adjtimex -F gid=gitlab-prometheus',
-        '-a never,exit -F arch=b64 -S adjtimex -F gid=gitlab-prometheus',
+        "-a never,exit -F arch=b32 -S adjtimex -F gid=${app_name}-prometheus",
+        "-a never,exit -F arch=b64 -S adjtimex -F gid=${app_name}-prometheus",
 
         # GitLab's bundled Ruby adjusts GitLab-managed runtime files during daemon housekeeping before any login audit session exists.
-        '-a never,exit -F arch=b32 -S chmod -F exe=/usr/local/lib/gitlab/embedded/bin/ruby -F auid=unset',
-        '-a never,exit -F arch=b64 -S chmod -F exe=/usr/local/lib/gitlab/embedded/bin/ruby -F auid=unset',
+        "-a never,exit -F arch=b32 -S chmod -F exe=/usr/local/lib/${app_name}/embedded/bin/ruby -F auid=unset",
+        "-a never,exit -F arch=b64 -S chmod -F exe=/usr/local/lib/${app_name}/embedded/bin/ruby -F auid=unset",
 
         # GitLab's bundled Ruby opens repository data as the git group; keep this scoped to that executable and group.
-        '-a never,exit -F arch=b32 -S open,openat,open_by_handle_at -F exe=/usr/local/lib/gitlab/embedded/bin/ruby -F gid=git',
-        '-a never,exit -F arch=b64 -S openat,openat2,open_by_handle_at -F exe=/usr/local/lib/gitlab/embedded/bin/ruby -F gid=git',
+        "-a never,exit -F arch=b32 -S open,openat,open_by_handle_at -F exe=/usr/local/lib/${app_name}/embedded/bin/ruby -F gid=git",
+        "-a never,exit -F arch=b64 -S openat,openat2,open_by_handle_at -F exe=/usr/local/lib/${app_name}/embedded/bin/ruby -F gid=git",
       ],
       order   => 2,
-      require => Exec['gitlab_install'],
+      require => Exec[$install_exec],
     }
 
     # Keep suspicious package execution audited alongside the scoped runtime exclusions.
-    basic_settings::security::audit { 'gitlab_packages':
+    basic_settings::security::audit { "${app_name}_packages":
       rule_suspicious_packages => $suspicious_packages,
-      require                  => Exec['gitlab_install'],
+      require                  => Exec[$install_exec],
     }
   }
 }

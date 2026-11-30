@@ -22,42 +22,50 @@ class basic_settings::security (
   String           $mail_to           = 'root',
   String           $server_fdqn       = $facts['networking']['fqdn'],
 ) {
+  # Share the names used by related resources and their dependencies.
+  $apparmor_name = 'apparmor'
+  $audit_name = 'audit'
+  $auditd_name = 'auditd'
+  $auditmail_name = 'auditmail'
+  $eset = 'eset'
+  $systemd_name = 'systemd'
+
   # Set some values
-  $systemd_enable = defined(Package['systemd'])
+  $systemd_enable = defined(Package[$systemd_name])
   $monitoring_enable = defined(Class['basic_settings::monitoring'])
 
   # Escape notification values for generated shell templates.
   $mail_to_shell = stdlib::shell_escape($mail_to)
-  $audit_mail_from_shell = stdlib::shell_escape("audit@${server_fdqn}")
+  $audit_mail_from_shell = stdlib::shell_escape("${audit_name}@${server_fdqn}")
   $server_fdqn_shell = stdlib::shell_escape($server_fdqn)
 
   # Check if auditd package is not defined
-  if (!defined(Package['auditd'])) {
-    package { 'auditd':
+  if (!defined(Package[$auditd_name])) {
+    package { $auditd_name:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
   }
 
   # Install default security packages
-  package { ['aide-common', 'apparmor', 'pwgen']:
+  package { ['aide-common', $apparmor_name, 'pwgen']:
     ensure          => installed,
     install_options => ['--no-install-recommends', '--no-install-suggests'],
   }
 
   # Enable apparmor service
-  service { 'apparmor':
+  service { $apparmor_name:
     ensure  => true,
     enable  => true,
-    require => Package['apparmor'],
+    require => Package[$apparmor_name],
   }
 
   # Enable auditd service
-  if (!defined(Service['auditd'])) {
-    service { 'auditd':
+  if (!defined(Service[$auditd_name])) {
+    service { $auditd_name:
       ensure  => true,
       enable  => true,
-      require => Package['auditd'],
+      require => Package[$auditd_name],
     }
   }
 
@@ -65,7 +73,7 @@ class basic_settings::security (
   if ($monitoring_enable and $basic_settings::monitoring::package != 'none') {
     # Audit and ESET share these shell tools; systemd applies only to the selected inspection path.
     $monitoring_packages = concat(['coreutils', 'dash', 'grep', 'mawk', 'procps', 'sed'], $systemd_enable ? {
-      true    => ['systemd'],
+      true    => [$systemd_name],
       default => [],
     })
     stdlib::ensure_packages($monitoring_packages, {
@@ -76,11 +84,11 @@ class basic_settings::security (
     # Include auditd alongside the shared shell tools for the audit check.
     $audit_required_packages = concat(
       $monitoring_packages,
-      ['auditd'],
+      [$auditd_name],
     )
 
     # Register the check after its runtime packages.
-    basic_settings::monitoring::custom { 'audit':
+    basic_settings::monitoring::custom { $audit_name:
       check    => template('basic_settings/monitoring/check_audit'),
       timeout  => 300,
       interval => 600,
@@ -90,13 +98,16 @@ class basic_settings::security (
 
   # Setup virusscanner
   case $antivirus_package {
-    'eset': {
+    $eset: {
+      # Share the names used by related resources and their dependencies.
+      $antivirus_name = 'antivirus'
+
       # Setup audit rules
-      basic_settings::security::audit { 'antivirus':
+      basic_settings::security::audit { $antivirus_name:
         rules => [
-          '-a never,exit -F exe=/opt/eset/efs/lib/odfeeder',
-          '-a never,exit -F exe=/opt/eset/efs/lib/schedd',
-          '-a never,exit -F exe=/opt/eset/efs/lib/utild',
+          "-a never,exit -F exe=/opt/${eset}/efs/lib/odfeeder",
+          "-a never,exit -F exe=/opt/${eset}/efs/lib/schedd",
+          "-a never,exit -F exe=/opt/${eset}/efs/lib/utild",
         ],
         order => 2,
       }
@@ -104,7 +115,7 @@ class basic_settings::security (
       # Setup monitoring
       if ($monitoring_enable and $basic_settings::monitoring::package != 'none') {
         # Register the check after its runtime packages.
-        basic_settings::monitoring::custom { 'antivirus':
+        basic_settings::monitoring::custom { $antivirus_name:
           friendly => 'ESET Server Security',
           check    => template('basic_settings/monitoring/check_eset'),
           timeout  => 60,
@@ -119,22 +130,22 @@ class basic_settings::security (
 
   # Create service check
   if ($monitoring_enable and $basic_settings::monitoring::package != 'none') {
-    basic_settings::monitoring::service { 'apparmor': }
+    basic_settings::monitoring::service { $apparmor_name: }
   }
 
   # Create auditd config file */
-  file { '/etc/audit/auditd.conf':
+  file { "/etc/${audit_name}/${auditd_name}.conf":
     ensure  => file,
     content => template('basic_settings/security/auditd.conf'),
     owner   => 'root',
     group   => 'root',
     mode    => '0600',
-    notify  => Service['auditd'],
+    notify  => Service[$auditd_name],
   }
 
   # Create rules dir
-  if (!defined(File['/etc/audit/rules.d'])) {
-    file { '/etc/audit/rules.d':
+  if (!defined(File["/etc/${audit_name}/rules.d"])) {
+    file { "/etc/${audit_name}/rules.d":
       ensure  => directory,
       owner   => 'root',
       group   => 'root',
@@ -146,47 +157,47 @@ class basic_settings::security (
   }
 
   # Create default audit rule file */
-  file { '/etc/audit/rules.d/audit.rules':
+  file { "/etc/${audit_name}/rules.d/${audit_name}.rules":
     ensure  => file,
     content => template('basic_settings/security/audit.rules'),
     owner   => 'root',
     group   => 'root',
     mode    => '0600',
-    notify  => Service['auditd'],
-    require => File['/etc/audit/rules.d'],
+    notify  => Service[$auditd_name],
+    require => File["/etc/${audit_name}/rules.d"],
   }
 
   # Create systemd exclude rules
   if (defined(Package['systemd-cron'])) {
-    basic_settings::security::audit { 'systemd_exclude':
+    basic_settings::security::audit { "${systemd_name}_exclude":
       rules   => [
         '-a never,exit -F arch=b32 -F exe=/usr/bin/systemd-tmpfiles -F auid=unset',
         '-a never,exit -F arch=b64 -F exe=/usr/bin/systemd-tmpfiles -F auid=unset',
       ],
       order   => 2,
-      require => File['/etc/audit/rules.d'],
+      require => File["/etc/${audit_name}/rules.d"],
     }
   }
 
   # Create main audit rule file */
-  file { '/etc/audit/rules.d/10-main.rules':
+  file { "/etc/${audit_name}/rules.d/10-main.rules":
     ensure  => file,
     content => template('basic_settings/security/main.rules'),
     owner   => 'root',
     group   => 'root',
     mode    => '0600',
-    notify  => Service['auditd'],
-    require => File['/etc/audit/rules.d'],
+    notify  => Service[$auditd_name],
+    require => File["/etc/${audit_name}/rules.d"],
   }
 
   # Create default audit file */
-  file { '/usr/local/sbin/auditmail':
+  file { "/usr/local/sbin/${auditmail_name}":
     ensure  => file,
     content => template('basic_settings/security/auditmail'),
     owner   => 'root',
     group   => 'root',
     mode    => '0700', # Only root
-    notify  => Service['auditd'],
+    notify  => Service[$auditd_name],
   }
 
   # Check if systemd and message class exists
@@ -202,10 +213,10 @@ class basic_settings::security (
       }
 
       # Create drop in for apparmor service
-      basic_settings::systemd::drop_in { 'apparmor_notify_failed':
-        target_unit => 'apparmor.service',
+      basic_settings::systemd::drop_in { "${apparmor_name}_notify_failed":
+        target_unit => "${apparmor_name}.service",
         unit        => $unit,
-        require     => Package['apparmor'],
+        require     => Package[$apparmor_name],
       }
     } else {
       # Leave unit failure hooks empty when monitoring is unavailable.
@@ -213,23 +224,23 @@ class basic_settings::security (
     }
 
     # Create drop in for auditd service
-    basic_settings::systemd::drop_in { 'auditd_settings':
-      target_unit => 'auditd.service',
+    basic_settings::systemd::drop_in { "${auditd_name}_settings":
+      target_unit => "${auditd_name}.service",
       unit        => $unit,
       service     => {
         'PrivateTmp'  => 'true',
         'ProtectHome' => 'false', # Important for monitoring home dirs
         'UMask'       => '0027', # auditd.conf uses log_group=adm, so keep audit logs group-readable.
       },
-      require     => Package['auditd'],
+      require     => Package[$auditd_name],
     }
 
     # Create systemd service
-    basic_settings::systemd::service { 'auditmail':
+    basic_settings::systemd::service { $auditmail_name:
       description => 'Audit mail service',
       unit        => $unit,
       service     => {
-        'ExecStart'               => '/usr/local/sbin/auditmail',
+        'ExecStart'               => "/usr/local/sbin/${auditmail_name}",
         'LockPersonality'         => 'true',
         'MemoryDenyWriteExecute'  => 'true',
         'Nice'                    => '-20', # Important process
@@ -254,7 +265,7 @@ class basic_settings::security (
     }
 
     # Create systemd timer
-    basic_settings::systemd::timer { 'auditmail':
+    basic_settings::systemd::timer { $auditmail_name:
       description => 'Audit mail timer',
       state       => 'running',
       timer       => {

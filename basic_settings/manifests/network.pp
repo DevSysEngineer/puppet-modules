@@ -91,7 +91,25 @@ class basic_settings::network (
   # Set some default values
   $kernel_enable = defined(Class['basic_settings::kernel'])
   $monitoring_enable = defined(Class['basic_settings::monitoring'])
-  $systemd_enable = defined(Package['systemd'])
+
+  # Share the names used by related resources and their dependencies.
+  $coreutils_package = 'coreutils'
+  $dash_package = 'dash'
+  $dhcpcd_base_package = 'dhcpcd-base'
+  $dhcpcd_name = 'dhcpcd'
+  $firewalld_name = 'firewalld'
+  $ifupdown_package = 'ifupdown'
+  $iptables_name = 'iptables'
+  $lldpd_name = 'lldpd'
+  $mawk_package = 'mawk'
+  $audit_key = 'network'
+  $nftables_package = 'nftables'
+  $systemd_name = 'systemd'
+  $wpasupplicant_package = 'wpasupplicant'
+
+  $systemd_enable = defined(Package[$systemd_name])
+
+  # Format the interface list for the network configuration templates.
   $interfaces_str = join($interfaces, ' ')
 
   # Get IP data
@@ -180,22 +198,22 @@ class basic_settings::network (
 
   # Based on firewall package do special commands
   case $firewall_package {
-    'nftables': {
+    $nftables_package: {
       # Leave legacy firewall restore commands empty for this firewall backend.
       $firewall_command = ''
 
       # Remove competing firewall implementations only when migration cleanup is requested.
       if ($firewall_remove) {
-        package { ['iptables', 'firewalld']:
+        package { [$iptables_name, $firewalld_name]:
           ensure => purged,
         }
 
         # Remove unnecessary files
-        file { '/etc/firewalld':
+        file { "/etc/${firewalld_name}":
           ensure  => absent,
           recurse => true,
           force   => true,
-          require => Package['firewalld'],
+          require => Package[$firewalld_name],
         }
       }
 
@@ -203,13 +221,13 @@ class basic_settings::network (
       $suspicious_packages = flatten($default_packages, ['/usr/sbin/nft'])
       $suspicious_packages_root = flatten($default_packages_root, ['/usr/sbin/nft'])
     }
-    'iptables': {
+    $iptables_name: {
       # Restore the configured rules through the selected iptables backend.
-      $firewall_command = "iptables-restore < ${firewall_path}"
+      $firewall_command = "${iptables_name}-restore < ${firewall_path}"
 
       # Remove competing firewall implementations only when migration cleanup is requested.
       if ($firewall_remove) {
-        package { ['nftables', 'firewalld']:
+        package { [$nftables_package, $firewalld_name]:
           ensure => purged,
         }
       }
@@ -218,20 +236,20 @@ class basic_settings::network (
       $suspicious_packages = flatten($default_packages, ['/usr/sbin/iptables'])
       $suspicious_packages_root = $default_packages_root
     }
-    'firewalld': {
+    $firewalld_name: {
       # Leave legacy firewall restore commands empty for this firewall backend.
       $firewall_command = ''
       case $antivirus_package {
         'eset': {
           # Remove the old iptables package only when firewall cleanup is requested.
           if ($firewall_remove) {
-            package { 'iptables':
+            package { $iptables_name:
               ensure => purged,
             }
           }
 
           # Keep nftables available for the ESET firewall even when the previous firewall package is removed.
-          package { 'nftables':
+          package { $nftables_package:
             ensure          => installed,
             install_options => ['--no-install-recommends', '--no-install-suggests'],
           }
@@ -243,7 +261,7 @@ class basic_settings::network (
         default:  {
           # Remove competing firewall implementations only when migration cleanup is requested.
           if ($firewall_remove) {
-            package { ['nftables', 'iptables']:
+            package { [$nftables_package, $iptables_name]:
               ensure => purged,
             }
           }
@@ -267,8 +285,13 @@ class basic_settings::network (
   }
 
   # Remove unnecessary packages
-  package { ['ifupdown', 'iw', 'netcat-traditional', 'wireless-tools']:
-    ensure => purged,
+  package { [
+      $ifupdown_package,
+      'iw',
+      'netcat-traditional',
+      'wireless-tools',
+    ]:
+      ensure => purged,
   }
 
   # Install package
@@ -276,7 +299,7 @@ class basic_settings::network (
       'dnsutils',
       'ethtool',
       'iputils-ping',
-      'lldpd',
+      $lldpd_name,
       'mtr-tiny',
       'netcat-openbsd',
       'net-tools',
@@ -288,61 +311,61 @@ class basic_settings::network (
     ]:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
-      require         => Package['ifupdown'],
+      require         => Package[$ifupdown_package],
   }
 
   # Check if dhcpc is needed on this server
   $dhcp_state = ($dhcp_enable or ($kernel_enable and $basic_settings::kernel::ram_disk_package == 'initramfs'))
   if ($dhcp_state) {
     # Install dhcpcd-base
-    if (!defined(Package['dhcpcd-base'])) {
-      package { 'dhcpcd-base':
+    if (!defined(Package[$dhcpcd_base_package])) {
+      package { $dhcpcd_base_package:
         ensure          => installed,
         install_options => ['--no-install-recommends', '--no-install-suggests'],
       }
     }
 
     # Install dhcpcd
-    package { ['dhcpcd']:
+    package { [$dhcpcd_name]:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
-      require         => Package['dhcpcd-base', 'ifupdown'],
+      require         => Package[$dhcpcd_base_package, $ifupdown_package],
     }
 
     # Enable dhcpcd service
-    service { 'dhcpcd':
+    service { $dhcpcd_name:
       ensure  => true,
       enable  => true,
-      require => Package['dhcpcd'],
+      require => Package[$dhcpcd_name],
     }
 
     # Setup DHCP config
     if ($dhcp_enable) {
       # DHCP is enabled
-      file { '/etc/dhcpcd.conf':
+      file { "/etc/${dhcpcd_name}.conf":
         ensure  => file,
         owner   => 'root',
         group   => 'root',
         mode    => '0600',
         content => template('basic_settings/network/dhcpcd.conf'),
-        notify  => Service['dhcpcd'],
+        notify  => Service[$dhcpcd_name],
       }
     } elsif ($kernel_enable) {
       # DHCP is disabled, but we need dhcpd package because kernel package
-      file { '/etc/dhcpcd.conf':
+      file { "/etc/${dhcpcd_name}.conf":
         ensure  => file,
         owner   => 'root',
         group   => 'root',
         mode    => '0600',
         content => "# Managed by puppet\ndenyinterfaces *\n",
-        notify  => Service['dhcpcd'],
+        notify  => Service[$dhcpcd_name],
       }
     }
   } else {
     # Purge dhcpcd
-    package { ['dhcpcd', 'dhcpcd-base']:
+    package { [$dhcpcd_name, $dhcpcd_base_package]:
       ensure  => purged,
-      require => Package['ifupdown'],
+      require => Package[$ifupdown_package],
     }
   }
 
@@ -363,12 +386,12 @@ class basic_settings::network (
 
   # Check if we need to install wireless packages
   if ($wireless_enable) {
-    package { 'wpasupplicant':
+    package { $wpasupplicant_package:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
   } else {
-    package { 'wpasupplicant':
+    package { $wpasupplicant_package:
       ensure => purged,
     }
   }
@@ -379,7 +402,7 @@ class basic_settings::network (
   }
 
   # Check which firewall we have
-  if ($firewall_package == 'nftables' or $firewall_package == 'firewalld') {
+  if ($firewall_package == $nftables_package or $firewall_package == $firewalld_name) {
     # Start service 
     service { $firewall_package:
       ensure  => running,
@@ -389,13 +412,16 @@ class basic_settings::network (
 
     # Add firewall checks and failure notifications only with monitoring integration.
     if ($monitoring_enable) {
+      # Share the names used by related resources and their dependencies.
+      $firewall_name = 'firewall'
+
       # Create service check
       if ($basic_settings::monitoring::package != 'none') {
         # Use a service check for firewalld and the configuration-aware check for nftables.
-        if ($firewall_package == 'nftables') {
+        if ($firewall_package == $nftables_package) {
           # Install tools for loaded rules and the selected systemd loader inspection.
-          $firewall_monitoring_packages = concat(['coreutils', 'dash', 'jq', 'mawk'], $systemd_enable ? {
-            true    => ['systemd'],
+          $firewall_monitoring_packages = concat([$coreutils_package, $dash_package, 'jq', $mawk_package], $systemd_enable ? {
+            true    => [$systemd_name],
             default => [],
           })
           stdlib::ensure_packages($firewall_monitoring_packages, {
@@ -406,16 +432,16 @@ class basic_settings::network (
           # Include the firewall package after preparing the check's tool dependencies.
           $firewall_monitoring_required_packages = concat(
             $firewall_monitoring_packages,
-            ['nftables'],
+            [$nftables_package],
           )
 
           # Register the check after its runtime packages.
-          basic_settings::monitoring::custom { 'firewall':
+          basic_settings::monitoring::custom { $firewall_name:
             check   => template("basic_settings/monitoring/check_${firewall_package}"),
             require => Package[$firewall_monitoring_required_packages],
           }
         } else {
-          basic_settings::monitoring::service { 'firewall':
+          basic_settings::monitoring::service { $firewall_name:
             services => [$firewall_package],
           }
         }
@@ -492,24 +518,32 @@ class basic_settings::network (
       }
     }
 
+    # Share the names used by related resources and their dependencies.
+    $dbus_name = 'dbus'
+    $firewall_networkd_dispatcher_file_title = 'firewall_networkd_dispatcher'
+    $networkd_dispatcher_name = 'networkd-dispatcher'
+    $resolved_settings_drop_in = 'resolved_settings'
+    $systemd_networkd = 'systemd-networkd'
+    $systemd_resolved_name = 'systemd-resolved'
+
     # Set networkd rules
     $networkd_rules = [
-      '-a always,exit -F arch=b32 -F path=/etc/networkd-dispatcher -F perm=wa -F key=network',
-      '-a always,exit -F arch=b64 -F path=/etc/networkd-dispatcher -F perm=wa -F key=network',
+      "-a always,exit -F arch=b32 -F path=/etc/${networkd_dispatcher_name} -F perm=wa -F key=${audit_key}",
+      "-a always,exit -F arch=b64 -F path=/etc/${networkd_dispatcher_name} -F perm=wa -F key=${audit_key}",
     ]
 
     # Install package
-    package { 'networkd-dispatcher':
+    package { $networkd_dispatcher_name:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
-      require         => Package['ifupdown'],
+      require         => Package[$ifupdown_package],
     }
 
     # Set script that's set the firewall
     if ($firewall_command != '') {
-      file { 'firewall_networkd_dispatcher':
+      file { $firewall_networkd_dispatcher_file_title:
         ensure  => file,
-        path    => "/etc/networkd-dispatcher/routable.d/${firewall_package}",
+        path    => "/etc/${networkd_dispatcher_name}/routable.d/${firewall_package}",
         owner   => 'root',
         group   => 'root',
         mode    => '0755',
@@ -519,10 +553,10 @@ class basic_settings::network (
     } else {
       # Remove firewall package
       case $firewall_package {
-        'nftables', 'firewalld': {
-          file { 'firewall_networkd_dispatcher':
+        $nftables_package, $firewalld_name: {
+          file { $firewall_networkd_dispatcher_file_title:
             ensure  => absent,
-            path    => '/etc/networkd-dispatcher/routable.d/iptables',
+            path    => "/etc/${networkd_dispatcher_name}/routable.d/${iptables_name}",
             require => Package[$firewall_package],
           }
         }
@@ -533,14 +567,14 @@ class basic_settings::network (
     }
 
     # Create RX buffer script
-    file { '/etc/networkd-dispatcher/routable.d/rxbuffer':
+    file { "/etc/${networkd_dispatcher_name}/routable.d/rxbuffer":
       ensure  => file,
       content => template('basic_settings/network/rxbuffer'),
       owner   => 'root',
       group   => 'root',
       mode    => '0755', # High important,
       require => [
-        Package['networkd-dispatcher'],
+        Package[$networkd_dispatcher_name],
         File['/usr/local/sbin/rxbuffer'],
       ],
     }
@@ -577,15 +611,19 @@ class basic_settings::network (
 
     # Manage the same services for both resolver package layouts.
     $networkd_services = [
-      'systemd-networkd.service',
-      'systemd-resolved.service',
-      'networkd-dispatcher.service',
+      "${systemd_networkd}.service",
+      "${systemd_resolved_name}.service",
+      "${networkd_dispatcher_name}.service",
     ]
 
     # Check if we need to install a systemd resolved package or if it's all built-in
     if ($systemd_resolved_package) {
+      # Share the names used by related resources and their dependencies.
+      $dns_root_data_package = 'dns-root-data'
+      $dnssec_trust_anchors = 'dnssec-trust-anchors'
+
       # Keep policy flags last even when caller options contain duplicate or conflicting flags.
-      package { ['dns-root-data', 'systemd-resolved']:
+      package { [$dns_root_data_package, $systemd_resolved_name]:
         ensure          => installed,
         install_options => concat($install_options, ['--no-install-recommends', '--no-install-suggests']),
       }
@@ -594,50 +632,50 @@ class basic_settings::network (
       service { $networkd_services:
         ensure  => running,
         enable  => true,
-        require => Package['networkd-dispatcher', 'systemd', 'systemd-resolved'],
+        require => Package[$networkd_dispatcher_name, $systemd_name, $systemd_resolved_name],
       }
 
       # Create drop in for systemd resolved service
-      basic_settings::systemd::drop_in { 'resolved_settings':
+      basic_settings::systemd::drop_in { $resolved_settings_drop_in:
         target_unit => 'resolved.conf',
-        path        => '/etc/systemd',
+        path        => "/etc/${systemd_name}",
         resolve     => $systemd_resolved_settings,
-        require     => Package['systemd-resolved'],
+        require     => Package[$systemd_resolved_name],
       }
 
       # Preserve the trust-anchor recovery permissions while allowing the resolver to traverse the directory.
-      file { '/etc/dnssec-trust-anchors.d':
+      file { "/etc/${dnssec_trust_anchors}.d":
         ensure => directory,
         owner  => 'root',
         group  => 'root',
         mode   => '0775',
-        notify => Service['systemd-resolved.service'],
+        notify => Service["${systemd_resolved_name}.service"],
       }
 
       # Follow the package-owned trust anchors without managing their contents.
-      file { '/etc/dnssec-trust-anchors.d/root.positive':
+      file { "/etc/${dnssec_trust_anchors}.d/root.positive":
         ensure  => link,
         owner   => 'root',
         group   => 'root',
         target  => '/usr/share/dns/root.ds',
         require => [
-          Package['dns-root-data'],
-          File['/etc/dnssec-trust-anchors.d'],
+          Package[$dns_root_data_package],
+          File["/etc/${dnssec_trust_anchors}.d"],
         ],
-        notify  => Service['systemd-resolved.service'],
+        notify  => Service["${systemd_resolved_name}.service"],
       }
     } else {
       # Ensure that networkd services is always running
       service { $networkd_services:
         ensure  => running,
         enable  => true,
-        require => Package['networkd-dispatcher', 'systemd'],
+        require => Package[$networkd_dispatcher_name, $systemd_name],
       }
 
       # Create drop in for systemd resolved service
-      basic_settings::systemd::drop_in { 'resolved_settings':
+      basic_settings::systemd::drop_in { $resolved_settings_drop_in:
         target_unit => 'resolved.conf',
-        path        => '/etc/systemd',
+        path        => "/etc/${systemd_name}",
         resolve     => $systemd_resolved_settings,
       }
     }
@@ -646,65 +684,71 @@ class basic_settings::network (
     if ($dhcp_state) {
       # Include the DHCP client in the services required for automatic network configuration.
       $services = [
-        'dhcpcd',
-        'lldpd',
-        'systemd-networkd',
-        'systemd-resolved',
-        'networkd-dispatcher',
+        $dhcpcd_name,
+        $lldpd_name,
+        $systemd_networkd,
+        $systemd_resolved_name,
+        $networkd_dispatcher_name,
       ]
     } else {
       # Monitor network services without a DHCP client for static configuration.
       $services = [
-        'lldpd',
-        'systemd-networkd',
-        'systemd-resolved',
-        'networkd-dispatcher',
+        $lldpd_name,
+        $systemd_networkd,
+        $systemd_resolved_name,
+        $networkd_dispatcher_name,
       ]
     }
 
     # Create symlink to network service
-    if (defined(Package['dbus'])) {
-      file { '/usr/lib/systemd/system/dbus-org.freedesktop.network1.service':
+    if (defined(Package[$dbus_name])) {
+      file { "/usr/lib/${systemd_name}/system/${dbus_name}-org.freedesktop.network1.service":
         ensure  => 'link',
         owner   => 'root',
         group   => 'root',
-        target  => '/usr/lib/systemd/system/systemd-networkd.service',
-        notify  => Exec['systemd_daemon_reload'],
-        require => Package['dbus'],
+        target  => "/usr/lib/${systemd_name}/system/${systemd_networkd}.service",
+        notify  => Exec["${systemd_name}_daemon_reload"],
+        require => Package[$dbus_name],
       }
     }
   } else {
     # Keep legacy network services without networkd audit rules when systemd is unavailable.
     $networkd_rules = []
-    $services = ['dhcpcd', 'lldpd']
+    $services = [$dhcpcd_name, $lldpd_name]
   }
 
   # Enable lldpd service
-  service { 'lldpd':
+  service { $lldpd_name:
     ensure  => true,
     enable  => true,
-    require => Package['lldpd'],
+    require => Package[$lldpd_name],
   }
 
   # Create lldpd config file
-  file { '/etc/lldpd.conf':
+  file { "/etc/${lldpd_name}.conf":
     ensure  => file,
     content => template('basic_settings/network/lldpd'),
-    owner   => '_lldpd',
-    group   => '_lldpd',
+    owner   => "_${lldpd_name}",
+    group   => "_${lldpd_name}",
     mode    => '0600',
-    notify  => Service['lldpd'],
-    require => Package['lldpd'],
+    notify  => Service[$lldpd_name],
+    require => Package[$lldpd_name],
   }
 
   # Create service check
   if ($monitoring_enable and $basic_settings::monitoring::package != 'none') {
     # Select the process inspector used by the rendered check.
-    $network_monitoring_packages = concat(['coreutils', 'dash', 'grep', 'mawk', 'sed'], $systemd_enable ? {
-      true    => ['systemd'],
+    $monitoring_packages = concat([
+      $coreutils_package,
+      $dash_package,
+      'grep',
+      $mawk_package,
+      'sed',
+    ], $systemd_enable ? {
+      true    => [$systemd_name],
       default => ['procps'],
     })
-    stdlib::ensure_packages($network_monitoring_packages, {
+    stdlib::ensure_packages($monitoring_packages, {
       'ensure'          => 'installed',
       'install_options' => ['--no-install-recommends', '--no-install-suggests'],
     })
@@ -715,10 +759,10 @@ class basic_settings::network (
     # The monitoring template inserts these lists as shell words without evaluating their contents.
     $service_str_shell = stdlib::shell_escape($service_str)
     $interfaces_str_shell = stdlib::shell_escape($interfaces_str)
-    basic_settings::monitoring::custom { 'network':
+    basic_settings::monitoring::custom { $audit_key:
       check    => template('basic_settings/monitoring/check_network'),
       interval => 600, # 10 minutes
-      require  => Package[$network_monitoring_packages],
+      require  => Package[$monitoring_packages],
     }
   }
 
@@ -726,14 +770,14 @@ class basic_settings::network (
   if (defined(Package['auditd'])) {
     # Exclude executables already covered by the root audit rules.
     $suspicious_filter = $suspicious_packages - $suspicious_packages_root
-    basic_settings::security::audit { 'network':
+    basic_settings::security::audit { $audit_key:
       rules                    => $networkd_rules,
       rule_suspicious_packages => $suspicious_filter,
       order                    => 20,
     }
 
     # Retain login attribution when auditing privileged network tools.
-    basic_settings::security::audit { 'network-root':
+    basic_settings::security::audit { "${audit_key}-root":
       rule_suspicious_packages => $suspicious_packages_root,
       rule_options             => ['-F auid!=unset'],
       order                    => 20,

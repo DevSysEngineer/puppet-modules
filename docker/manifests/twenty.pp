@@ -191,22 +191,28 @@ define docker::twenty (
   if (defined(Class['docker'])) {
     # Require Nginx when this stack creates a public vhost.
     if ($server_name_correct == undef or defined(Class['nginx'])) {
+      # Build the related settings from their shared names.
+      $db = 'db'
+      $http = 'http'
+      $https = 'https'
+      $postgresql = 'postgresql'
+
       # Build Twenty's public URL from the first public vhost name when available, otherwise from the direct host fallback.
       if ($server_name_correct != undef) {
         # Determine the scheme based on the presence of TLS certificate and key.
         if ($ssl_certificate != undef and $ssl_certificate_key != undef) {
           # Generate HTTPS frontend URLs when a complete certificate pair is supplied.
-          $scheme = 'https'
+          $scheme = $https
         } else {
           # Generate HTTP frontend URLs without a complete certificate pair.
-          $scheme = 'http'
+          $scheme = $http
         }
 
         $server_url_host = split($server_name_correct, ' ')[0]
         $server_url_correct = "${scheme}://${server_url_host}"
       } else {
         # Use the direct HTTP host URL when no proxy server name is configured.
-        $server_url_correct = "http://${host}"
+        $server_url_correct = "${http}://${host}"
       }
 
       # Generate .env content for the Compose stack based on the provided parameters.
@@ -225,7 +231,7 @@ define docker::twenty (
           "default-src 'self'",
           "script-src 'self' 'unsafe-inline'",
           "style-src 'self' 'unsafe-inline'",
-          "img-src 'self' https: data: blob:",
+          "img-src 'self' ${https}: data: blob:",
           "object-src 'none'",
           "base-uri 'self'",
           "frame-ancestors 'self'",
@@ -235,8 +241,8 @@ define docker::twenty (
         # Apply the application policy through the shared proxy's existing header handling.
         docker::compose::proxy { $name:
           ensure                     => $ensure,
-          backup_database_type       => 'postgresql',
-          backup_service             => 'db',
+          backup_database_type       => $postgresql,
+          backup_service             => $db,
           env                        => $env_content,
           compose                    => 'puppet:///modules/docker/twenty/twenty.yaml',
           content_security_policy    => $content_security_policy,
@@ -248,9 +254,9 @@ define docker::twenty (
           monitoring_profiles        => $monitoring_profiles,
           monitoring_starting_grace  => $monitoring_starting_grace,
           monitoring_timeout         => $monitoring_timeout,
-          proxy_host                 => $host,
-          proxy_port                 => $port,
-          proxy_scheme               => 'http', # lint:ignore:140chars The proxy scheme is always `http` because the Compose stack listens on HTTP, even when the public URL is HTTPS.
+          host                       => $host,
+          port                       => $port,
+          scheme                     => $http, # lint:ignore:140chars The proxy scheme is always `http` because the Compose stack listens on HTTP, even when the public URL is HTTPS.
           pull                       => $compose_pull,
           server_name                => $server_name_correct,
           ssl_certificate            => $ssl_certificate,
@@ -264,8 +270,8 @@ define docker::twenty (
       } else {
         docker::compose { $name:
           ensure                     => $ensure,
-          backup_database_type       => 'postgresql',
-          backup_service             => 'db',
+          backup_database_type       => $postgresql,
+          backup_service             => $db,
           compose                    => 'puppet:///modules/docker/twenty/twenty.yaml',
           env                        => $env_content,
           monitoring_detail_limit    => $monitoring_detail_limit,

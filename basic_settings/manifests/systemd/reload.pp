@@ -9,10 +9,13 @@
 #
 # @api private
 class basic_settings::systemd::reload {
+  # Share the names used by related resources and their dependencies.
+  $systemd_name = 'systemd'
+
   # Coalesce unit changes into the existing refresh-only reload after systemd has been installed.
-  exec { 'systemd_daemon_reload':
+  exec { "${systemd_name}_daemon_reload":
     command     => '/usr/bin/systemctl daemon-reload',
     refreshonly => true,
-    require     => Package['systemd'],
+    require     => Package[$systemd_name],
   }
 }

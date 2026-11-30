@@ -54,15 +54,18 @@ define rabbitmq::management::user::permissions (
 
     # Compare the tab-separated rabbitmqctl output literally; the permissions
     # themselves are regular expressions and must not be interpreted by grep.
-    $permissions_line_shell = stdlib::shell_escape("${vhost}\t${configure}\t${write}\t${read}")
+    $line_shell = stdlib::shell_escape("${vhost}\t${configure}\t${write}\t${read}")
+
+    # Use the same exec titles in refresh and ordering relationships.
+    $user_exec_prefix = 'rabbitmq_management_user'
 
     # Set permissions
-    exec { "rabbitmq_management_user_${user}_permissions_${vhost_name}":
+    exec { "${user_exec_prefix}_${user}_permissions_${vhost_name}":
       command => "/usr/sbin/rabbitmqctl --quiet set_permissions -p ${vhost_shell} ${user_shell} ${configure_shell} ${write_shell} ${read_shell}", # lint:ignore:140chars
-      unless  => "/usr/sbin/rabbitmqctl --quiet list_user_permissions --no-table-headers ${user_shell} | /usr/bin/grep -F -x -- ${permissions_line_shell}", # lint:ignore:140chars
+      unless  => "/usr/sbin/rabbitmqctl --quiet list_user_permissions --no-table-headers ${user_shell} | /usr/bin/grep -F -x -- ${line_shell}", # lint:ignore:140chars
       require => [
         Package['grep'],
-        Exec["rabbitmq_management_user_${user}", "rabbitmq_management_vhost_${vhost_name}"],
+        Exec["${user_exec_prefix}_${user}", "rabbitmq_management_vhost_${vhost_name}"],
       ],
     }
   } else {

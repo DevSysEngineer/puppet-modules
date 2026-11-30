@@ -3,7 +3,7 @@
 # This class disables vendor service enablement, configures Puppet agent and optional Puppet Server/OpenVox Server paths
 # for distro or remote packages, installs cleanup services and timers for filebucket and server reports, adds monitoring
 # where available, and audits Puppet SSL and code directories. Server mode changes service ordering and creates
-# Puppet-owned directories. Agent mode manages the complete puppet.conf from a template when puppet_conf_enable
+# Puppet-owned directories. Agent mode manages the complete puppet.conf from a template when conf_enable
 # is true, containing [main] certname and server_list, and [agent] environment. Other existing settings are replaced.
 # Disabling this management or enabling server mode preserves the file, including its metadata.
 # No agent package is installed and no service restart is requested by this configuration management.
@@ -28,6 +28,12 @@
 #     jvm_memory    => '1gb',
 #     server_enable => true,
 #   }
+#
+# @param conf_enable
+#   Manages the complete agent puppet.conf from a template by default, only when server_enable is false.
+#   Active management replaces other settings. False declares no configuration resources and leaves content,
+#   metadata and previously managed values untouched.
+#   This switch does not stop the agent service; existing independent class behavior remains active.
 #
 # @param environment
 #   Requested Puppet agent environment, written explicitly in [agent] only when agent configuration is managed.
@@ -57,16 +63,10 @@
 #   `undef` leaves the check default. New certificates use a separate fixed 24-hour first-report grace based on
 #   notBefore.
 #
-# @param puppet_conf_enable
-#   Manages the complete agent puppet.conf from a template by default, only when server_enable is false.
-#   Active management replaces other settings. False declares no configuration resources and leaves content,
-#   metadata and previously managed values untouched.
-#   This switch does not stop the agent service; existing independent class behavior remains active.
-#
 # @param puppetserver_names
 #   Non-empty list of non-empty server names, joined with commas in [main] server_list in the supplied order.
 #   Optional ports are preserved.
-#   Undef is not an opt-out; use puppet_conf_enable. Parameter types also apply when management is disabled.
+#   Undef is not an opt-out; use conf_enable. Parameter types also apply when management is disabled.
 #
 # @param server_enable
 #   Installs and configures the selected Puppet server package when `true`.
@@ -79,6 +79,7 @@
 #
 # @api public
 class basic_settings::puppet (
+  Boolean                     $conf_enable                           = true,
   String                      $environment                           = 'production',
   Enum['512mb', '1gb', '2gb'] $jvm_memory                            = '2gb',
   Optional[Integer[0]]        $monitoring_server_cert_critical_days  = undef,
@@ -86,14 +87,26 @@ class basic_settings::puppet (
   Optional[Integer[0]]        $monitoring_server_crl_warning_seconds = undef,
   Optional[Integer[2000]]     $monitoring_server_output_limit        = undef,
   Optional[Integer[1]]        $monitoring_server_stale_seconds       = undef,
-  Boolean                     $puppet_conf_enable                    = true,
   Array[String[1], 1]         $puppetserver_names                    = ['puppet'],
   Boolean                     $server_enable                         = false,
   String                      $server_fdqn                           = $facts['networking']['fqdn'],
 ) {
   # Set some values
-  $basic_settings_enable = defined(Class['basic_settings'])
-  $systemd_enable = defined(Package['systemd'])
+  $parent_class_declared = defined(Class['basic_settings'])
+
+  # Share the names used by related resources and their dependencies.
+  $auditd_package = 'auditd'
+  $cloud_init_package = 'cloud-init'
+  $modern_server_route = 'modern'
+  $notify_failed = 'notify-failed'
+  $oneshot_service_type = 'oneshot'
+  $general_audit = 'puppet_general'
+  $agent_name = 'puppet'
+  $puppetserver_name = 'puppetserver'
+  $remote = 'remote'
+  $systemd_package = 'systemd'
+
+  $systemd_enable = defined(Package[$systemd_package])
 
   # Set monitoring variables
   $monitoring_enable = defined(Class['basic_settings::monitoring'])
@@ -101,7 +114,7 @@ class basic_settings::puppet (
     # Inherit the monitoring backend and attach its unit-failure notification hook.
     $monitoring_package = $basic_settings::monitoring::package
     $unit_failure = {
-      'OnFailure' => 'notify-failed@%i.service',
+      'OnFailure' => "${notify_failed}@%i.service",
     }
   } else {
     # Disable monitoring registration and failure hooks without a monitoring class.
@@ -114,24 +127,24 @@ class basic_settings::puppet (
 
   # Select remote paths only when the previously declared Vox Pupuli repository is enabled.
   $repo = (defined(Class['basic_settings::packages::voxpupuli']) and $basic_settings::packages::voxpupuli::enable) ? {
-    true    => 'remote',
+    true    => $remote,
     default => 'distro',
   }
 
   # Retain only known legacy distro layouts; other distributions use the JVM server layout.
   $distro_server_route = "${facts['os']['name']}-${facts['os']['release']['major']}" ? {
     /^(Debian-11|Ubuntu-22\.04)$/ => 'legacy',
-    default                    => 'modern',
+    default                    => $modern_server_route,
   }
 
   # Configure agent paths and auxiliary packages independently of the optional server.
   case $repo {
-    'remote': {
+    $remote: {
       # Use the upstream agent layout, including its bundled Ruby and cache.
       $agent_bin_dir = '/opt/puppetlabs/bin'
-      $agent_etc_dir = '/etc/puppetlabs/puppet'
-      $ruby_bin = '/opt/puppetlabs/puppet/bin/ruby'
-      $cache_dir = '/opt/puppetlabs/puppet/cache'
+      $agent_etc_dir = "/etc/puppetlabs/${agent_name}"
+      $ruby_bin = "/opt/puppetlabs/${agent_name}/bin/ruby"
+      $cache_dir = "/opt/puppetlabs/${agent_name}/cache"
 
       # The upstream agent bundles these tools.
       package { $agent_auxiliary_packages:
@@ -141,11 +154,11 @@ class basic_settings::puppet (
     default: {
       # Debian's OpenVox agent retains these distribution paths, including on Forky.
       $agent_bin_dir = '/usr/bin'
-      $agent_etc_dir = '/etc/puppet'
+      $agent_etc_dir = "/etc/${agent_name}"
       $ruby_bin = '/usr/bin/ruby'
-      $cache_dir = ($server_enable and $distro_server_route == 'modern') ? {
-        true    => '/var/cache/puppetserver',
-        default => '/var/cache/puppet',
+      $cache_dir = ($server_enable and $distro_server_route == $modern_server_route) ? {
+        true    => "/var/cache/${puppetserver_name}",
+        default => "/var/cache/${agent_name}",
       }
 
       # Distribution agents use the separately packaged tools.
@@ -157,7 +170,7 @@ class basic_settings::puppet (
   }
 
   # Manage the complete agent configuration only when explicitly allowed by the node role and switch.
-  if (!$server_enable and $puppet_conf_enable) {
+  if (!$server_enable and $conf_enable) {
     # The root-run agent owns its private configuration directory.
     file { $agent_etc_dir:
       ensure => directory,
@@ -167,7 +180,7 @@ class basic_settings::puppet (
     }
 
     # Replace the complete agent configuration with its certificate name, servers and environment.
-    file { "${agent_etc_dir}/puppet.conf":
+    file { "${agent_etc_dir}/${agent_name}.conf":
       ensure  => file,
       mode    => '0600',
       owner   => 'root',
@@ -178,28 +191,28 @@ class basic_settings::puppet (
   }
 
   # Remove unnecessary packages
-  package { ['cloud-init', 'tasksel']:
+  package { [$cloud_init_package, 'tasksel']:
     ensure => purged,
   }
 
   # Remove unnecessary files
   file { '/boot/firmware/user-data':
     ensure  => absent,
-    require => Package['cloud-init'],
+    require => Package[$cloud_init_package],
   }
 
   # Disable service
-  service { 'puppet':
+  service { $agent_name:
     ensure => undef,
     enable => false,
   }
 
   # Create drop in for services target
-  if ($basic_settings_enable) {
-    basic_settings::systemd::drop_in { 'puppet_dependency':
+  if ($parent_class_declared) {
+    basic_settings::systemd::drop_in { "${agent_name}_dependency":
       target_unit => "${basic_settings::cluster_id}-system.target",
       unit        => {
-        'Wants'   => 'puppet.service',
+        'Wants'   => "${agent_name}.service",
       },
       require     => Basic_settings::Systemd::Target["${basic_settings::cluster_id}-system"],
     }
@@ -209,14 +222,14 @@ class basic_settings::puppet (
   if ($monitoring_enable) {
     # Set unit
     $unit = {
-      'OnFailure' => 'notify-failed@%i.service',
+      'OnFailure' => "${notify_failed}@%i.service",
     }
 
     # Create service check
     if ($monitoring_package != 'none') {
       # Install the check tools, including systemd only for the selected inspection path.
       $monitoring_packages = concat(['coreutils', 'dash', 'mawk', 'procps', 'sed'], $systemd_enable ? {
-        true    => ['systemd'],
+        true    => [$systemd_package],
         default => [],
       })
       stdlib::ensure_packages($monitoring_packages, {
@@ -225,7 +238,7 @@ class basic_settings::puppet (
       })
 
       # Register the check after its runtime packages.
-      basic_settings::monitoring::custom { 'puppet_agent':
+      basic_settings::monitoring::custom { "${agent_name}_agent":
         check    => template('basic_settings/monitoring/puppet/check_agent'),
         friendly => 'Puppet Agent',
         timeout  => 60,
@@ -241,8 +254,8 @@ class basic_settings::puppet (
   # Apply Puppet service settings only when systemd is managed.
   if ($systemd_enable) {
     # Create drop in for puppet service
-    basic_settings::systemd::drop_in { 'puppet_settings':
-      target_unit => 'puppet.service',
+    basic_settings::systemd::drop_in { "${agent_name}_settings":
+      target_unit => "${agent_name}.service",
       unit        => $unit,
       service     => {
         'Nice'        => 19,
@@ -250,9 +263,12 @@ class basic_settings::puppet (
       },
     }
 
+    # Share the names used by related resources and their dependencies.
+    $clean_filebucket_name = 'puppet-clean-filebucket'
+
     # Create systemd puppet clean bucket service
-    basic_settings::systemd::service { 'puppet-clean-filebucket':
-      description => 'Clean puppet filebucket service',
+    basic_settings::systemd::service { $clean_filebucket_name:
+      description => "Clean ${agent_name} filebucket service",
       service     => {
         'ExecStart'               => "/usr/bin/find ${cache_dir}/clientbucket/ -type f -mtime +14 -atime +14 -delete", # lint:ignore:140chars Last dir separator (/) very important
         'LockPersonality'         => 'true',
@@ -271,7 +287,7 @@ class basic_settings::puppet (
         'ProtectSystem'           => 'full',
         'RestrictSUIDSGID'        => 'true',
         'SystemCallArchitectures' => 'native',
-        'Type'                    => 'oneshot',
+        'Type'                    => $oneshot_service_type,
         'UMask'                   => '0077',
         'User'                    => 'root',
       },
@@ -279,10 +295,10 @@ class basic_settings::puppet (
     }
 
     # Schedule filebucket cleanup through the shared timer infrastructure when available.
-    if ($basic_settings_enable) {
+    if ($parent_class_declared) {
       # Create systemd puppet server clean reports timer
-      basic_settings::systemd::timer { 'puppet-clean-filebucket':
-        description        => 'Clean puppet filebucket timer',
+      basic_settings::systemd::timer { $clean_filebucket_name:
+        description        => "Clean ${agent_name} filebucket timer",
         monitoring_enable  => $monitoring_enable,
         monitoring_package => $monitoring_package,
         timer              => {
@@ -291,17 +307,17 @@ class basic_settings::puppet (
       }
 
       # Create drop in for services target
-      basic_settings::systemd::drop_in { 'puppet_clean_filebucket_dependency':
+      basic_settings::systemd::drop_in { "${agent_name}_clean_filebucket_dependency":
         target_unit => "${basic_settings::cluster_id}-helpers.target",
         unit        => {
-          'BindsTo'   => 'puppet-clean-filebucket.timer',
+          'BindsTo'   => "${clean_filebucket_name}.timer",
         },
         require     => Basic_settings::Systemd::Target["${basic_settings::cluster_id}-helpers"],
       }
     } else {
       # Create systemd puppet server clean reports timer
-      basic_settings::systemd::timer { 'puppet-clean-filebucket':
-        description        => 'Clean puppet filebucket timer',
+      basic_settings::systemd::timer { $clean_filebucket_name:
+        description        => "Clean ${agent_name} filebucket timer",
         monitoring_enable  => $monitoring_enable,
         monitoring_package => $monitoring_package,
         state              => 'running',
@@ -313,8 +329,8 @@ class basic_settings::puppet (
   }
 
   # Exclude Puppet's own SSL-directory writes only when auditd is managed.
-  if (defined(Package['auditd'])) {
-    basic_settings::security::audit { 'puppet_exclude':
+  if (defined(Package[$auditd_package])) {
+    basic_settings::security::audit { "${agent_name}_exclude":
       rules => [
         "-a never,exit -F arch=b32 -S all -F dir=${agent_etc_dir}/ssl -F perm=wa -F exe=${ruby_bin}",
         "-a never,exit -F arch=b64 -S all -F dir=${agent_etc_dir}/ssl -F perm=wa -F exe=${ruby_bin}",
@@ -325,45 +341,50 @@ class basic_settings::puppet (
 
   # Do only the next steps when we are puppet server
   if ($server_enable) {
+    # Share the names used by related resources and their dependencies.
+    $source_reload_exec = 'basic_settings_source_reload'
+    $openvox_server_package = 'openvox-server'
+    $master_package = 'puppet-master'
+
     # Keep each packaged server layout concrete, including module-specific reports and temporary data.
     case $repo {
-      'remote': {
+      $remote: {
         # Both upstream majors retain Puppet service and directory names.
-        $server_package = 'openvox-server'
-        $server_service = 'puppetserver'
+        $server_package = $openvox_server_package
+        $server_service = $puppetserver_name
         $server_jvm = true
-        $server_app_dir = '/opt/puppetlabs/server/apps/puppetserver'
-        $server_etc_dir = '/etc/puppetlabs/puppetserver'
-        $server_var_dir = '/opt/puppetlabs/server/data/puppetserver'
+        $server_app_dir = "/opt/puppetlabs/server/apps/${puppetserver_name}"
+        $server_etc_dir = "/etc/puppetlabs/${puppetserver_name}"
+        $server_var_dir = "/opt/puppetlabs/server/data/${puppetserver_name}"
         $server_code_dir = '/etc/puppetlabs/code'
-        $server_bootstrap_config = '/etc/puppetlabs/puppetserver/services.d/,/opt/puppetlabs/server/apps/puppetserver/config/services.d/'
-        $server_report_dir = '/var/log/puppetlabs/puppetserver/reports'
-        $server_var_extra = '/var/lib/puppetlabs/puppetserver'
+        $server_report_dir = "/var/log/puppetlabs/${puppetserver_name}/reports"
+        $server_var_extra = "/var/lib/puppetlabs/${puppetserver_name}"
         $server_parent_dirs = ['/var/lib/puppetlabs']
+        $server_bootstrap_config = "${server_etc_dir}/services.d/,${server_app_dir}/config/services.d/"
       }
       default: {
         # Modern distro packages separate the application from mutable server state.
-        if ($distro_server_route == 'modern') {
+        if ($distro_server_route == $modern_server_route) {
           # Debian and Ubuntu JVM packages share this layout.
-          $server_package = 'puppetserver'
-          $server_service = 'puppetserver'
+          $server_package = $puppetserver_name
+          $server_service = $puppetserver_name
           $server_jvm = true
-          $server_app_dir = '/usr/share/puppetserver'
-          $server_etc_dir = '/etc/puppet/puppetserver'
-          $server_var_dir = '/var/lib/puppetserver'
-          $server_code_dir = '/etc/puppet/code'
-          $server_bootstrap_config = '/etc/puppet/puppetserver/services.d'
-          $server_report_dir = '/var/log/puppetserver/reports'
-          $server_var_extra = '/var/lib/puppetserver'
+          $server_app_dir = "/usr/share/${puppetserver_name}"
+          $server_etc_dir = "/etc/${agent_name}/${puppetserver_name}"
+          $server_var_dir = "/var/lib/${puppetserver_name}"
+          $server_code_dir = "/etc/${agent_name}/code"
+          $server_bootstrap_config = "/etc/${agent_name}/${puppetserver_name}/services.d"
+          $server_report_dir = "/var/log/${puppetserver_name}/reports"
+          $server_var_extra = "/var/lib/${puppetserver_name}"
         } else {
           # Retain the Ruby master layout without inventing JVM application or bootstrap paths.
-          $server_package = 'puppet-master'
-          $server_service = 'puppet-master'
+          $server_package = $master_package
+          $server_service = $master_package
           $server_jvm = false
-          $server_var_dir = '/var/lib/puppet'
-          $server_code_dir = '/etc/puppet/code'
-          $server_report_dir = '/var/log/puppet/reports'
-          $server_var_extra = '/var/lib/puppet'
+          $server_var_dir = "/var/lib/${agent_name}"
+          $server_code_dir = "/etc/${agent_name}/code"
+          $server_report_dir = "/var/log/${agent_name}/reports"
+          $server_var_extra = "/var/lib/${agent_name}"
         }
         $server_parent_dirs = []
       }
@@ -383,31 +404,31 @@ class basic_settings::puppet (
     }
 
     # An active upstream source must be installed before APT can resolve the server package.
-    if ($repo == 'remote') {
+    if ($repo == $remote) {
       Class['basic_settings::packages::voxpupuli'] -> Package[$server_package]
     }
 
     # Root-managed source cleanup and refresh must also finish before server installation.
-    if (defined(Exec['basic_settings_source_reload'])) {
-      Exec['basic_settings_source_reload'] -> Package[$server_package]
+    if (defined(Exec[$source_reload_exec])) {
+      Exec[$source_reload_exec] -> Package[$server_package]
     }
 
     # Remove other package
     case $server_package {
-      'openvox-server': {
-        package { ['puppet-master', 'puppetserver']:
+      $openvox_server_package: {
+        package { [$master_package, $puppetserver_name]:
           ensure  => purged,
           require => Package[$server_package],
         }
       }
-      'puppetserver': {
-        package { ['openvox-server', 'puppet-master']:
+      $puppetserver_name: {
+        package { [$openvox_server_package, $master_package]:
           ensure  => purged,
           require => Package[$server_package],
         }
       }
-      'puppet-master': {
-        package { ['openvox-server', 'puppetserver']:
+      $master_package: {
+        package { [$openvox_server_package, $puppetserver_name]:
           ensure  => purged,
           require => Package[$server_package],
         }
@@ -425,7 +446,7 @@ class basic_settings::puppet (
     }
 
     # Create drop in for services target
-    if ($basic_settings_enable) {
+    if ($parent_class_declared) {
       basic_settings::systemd::drop_in { "${server_service}_dependency":
         target_unit => "${basic_settings::cluster_id}-system.target",
         unit        => {
@@ -437,7 +458,7 @@ class basic_settings::puppet (
 
     # Create service check
     if ($monitoring_enable and $basic_settings::monitoring::package != 'none') {
-      basic_settings::monitoring::service { 'puppetserver':
+      basic_settings::monitoring::service { $puppetserver_name:
         services => [$server_service],
       }
     }
@@ -446,13 +467,13 @@ class basic_settings::puppet (
     file { $require_dirs:
       ensure  => directory,
       mode    => '0700',
-      owner   => 'puppet',
-      group   => 'puppet',
+      owner   => $agent_name,
+      group   => $agent_name,
       require => Package[$server_package],
     }
 
     # Create symlink
-    file { 'puppet_reports_symlink':
+    file { "${agent_name}_reports_symlink":
       ensure  => 'link',
       owner   => 'root',
       group   => 'root',
@@ -463,14 +484,14 @@ class basic_settings::puppet (
     }
 
     # Check if we have systemd
-    if (defined(Package['systemd'])) {
+    if (defined(Package[$systemd_package])) {
       # Only JVM servers consume this environment; legacy puppet-master has no bootstrap configuration.
       if ($server_jvm) {
-        file { '/etc/default/puppetserver':
+        file { "/etc/default/${puppetserver_name}":
           ensure  => file,
           mode    => '0600',
-          owner   => 'puppet',
-          group   => 'puppet',
+          owner   => $agent_name,
+          group   => $agent_name,
           content => template('basic_settings/puppet/environment'),
           require => Package[$server_package],
           notify  => Service[$server_service],
@@ -481,7 +502,7 @@ class basic_settings::puppet (
       basic_settings::systemd::drop_in { "${server_service}_settings":
         target_unit => "${server_service}.service",
         unit        => {
-          'OnFailure' => 'notify-failed@%i.service',
+          'OnFailure' => "${notify_failed}@%i.service",
         },
         service     => {
           'Nice'  => '-8',
@@ -510,15 +531,15 @@ class basic_settings::puppet (
           'ProtectSystem'           => 'full',
           'RestrictSUIDSGID'        => 'true',
           'SystemCallArchitectures' => 'native',
-          'Type'                    => 'oneshot',
+          'Type'                    => $oneshot_service_type,
           'UMask'                   => '0077',
-          'User'                    => 'puppet',
+          'User'                    => $agent_name,
         },
         unit        => $unit,
       }
 
       # Schedule server report cleanup through the shared timer infrastructure when available.
-      if ($basic_settings_enable) {
+      if ($parent_class_declared) {
         # Create systemd puppet x clean reports timer
         basic_settings::systemd::timer { "${server_service}-clean-reports":
           description        => "Clean ${server_service} reports timer",
@@ -551,8 +572,8 @@ class basic_settings::puppet (
       }
 
       # Create drop in for puppet service
-      basic_settings::systemd::drop_in { "puppet_${server_service}_dependency":
-        target_unit => 'puppet.service',
+      basic_settings::systemd::drop_in { "${agent_name}_${server_service}_dependency":
+        target_unit => "${agent_name}.service",
         unit        => {
           'After'   => "${server_service}.service",
           'BindsTo' => "${server_service}.service",
@@ -572,7 +593,7 @@ class basic_settings::puppet (
 
       # Pass server-owned paths and only explicit monitoring overrides as individual shell arguments.
       $server_monitoring_options = {
-        '-p' => "${agent_bin_dir}/puppet",
+        '-p' => "${agent_bin_dir}/${agent_name}",
         '-d' => $agent_etc_dir,
         '-v' => $server_var_dir,
         '-s' => "${server_service}.service",
@@ -592,7 +613,7 @@ class basic_settings::puppet (
       }.join(' ')
 
       # Render the existing systemd inspector into one standalone executable; no runtime helper or API is required.
-      basic_settings::monitoring::custom { 'puppet_server':
+      basic_settings::monitoring::custom { "${agent_name}_server":
         state    => true,
         template => 'basic_settings/monitoring/puppet/check_server',
         cmd      => $server_monitoring_arguments,
@@ -604,23 +625,23 @@ class basic_settings::puppet (
     }
 
     # Setup audit rules
-    if (defined(Package['auditd'])) {
-      basic_settings::security::audit { 'puppet_general':
+    if (defined(Package[$auditd_package])) {
+      basic_settings::security::audit { $general_audit:
         rules => [
-          "-a always,exit -F arch=b32 -F dir=${agent_etc_dir}/ssl -F perm=wa -F key=puppet_ssl",
-          "-a always,exit -F arch=b64 -F dir=${agent_etc_dir}/ssl -F perm=wa -F key=puppet_ssl",
-          "-a always,exit -F arch=b32 -F dir=${server_code_dir} -F perm=r -F auid!=unset -F key=puppet_code",
-          "-a always,exit -F arch=b64 -F dir=${server_code_dir} -F perm=r -F auid!=unset -F key=puppet_code",
-          "-a always,exit -F arch=b32 -F dir=${server_code_dir} -F perm=wa -F key=puppet_code",
-          "-a always,exit -F arch=b64 -F dir=${server_code_dir} -F perm=wa -F key=puppet_code",
+          "-a always,exit -F arch=b32 -F dir=${agent_etc_dir}/ssl -F perm=wa -F key=${agent_name}_ssl",
+          "-a always,exit -F arch=b64 -F dir=${agent_etc_dir}/ssl -F perm=wa -F key=${agent_name}_ssl",
+          "-a always,exit -F arch=b32 -F dir=${server_code_dir} -F perm=r -F auid!=unset -F key=${agent_name}_code",
+          "-a always,exit -F arch=b64 -F dir=${server_code_dir} -F perm=r -F auid!=unset -F key=${agent_name}_code",
+          "-a always,exit -F arch=b32 -F dir=${server_code_dir} -F perm=wa -F key=${agent_name}_code",
+          "-a always,exit -F arch=b64 -F dir=${server_code_dir} -F perm=wa -F key=${agent_name}_code",
         ],
       }
     }
-  } elsif (defined(Package['auditd'])) {
-    basic_settings::security::audit { 'puppet_general':
+  } elsif (defined(Package[$auditd_package])) {
+    basic_settings::security::audit { $general_audit:
       rules => [
-        "-a always,exit -F arch=b32 -F dir=${agent_etc_dir}/ssl -F perm=wa -F key=puppet_ssl",
-        "-a always,exit -F arch=b64 -F dir=${agent_etc_dir}/ssl -F perm=wa -F key=puppet_ssl",
+        "-a always,exit -F arch=b32 -F dir=${agent_etc_dir}/ssl -F perm=wa -F key=${agent_name}_ssl",
+        "-a always,exit -F arch=b64 -F dir=${agent_etc_dir}/ssl -F perm=wa -F key=${agent_name}_ssl",
       ],
     }
   }

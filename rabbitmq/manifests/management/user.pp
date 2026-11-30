@@ -32,57 +32,63 @@ define rabbitmq::management::user (
     # Set commands
     $find = "/usr/sbin/rabbitmqctl --quiet list_user_limits --user ${name_shell}"
 
+    # Use the same exec titles in refresh and ordering relationships.
+    $exec_title_prefix = 'rabbitmq_management_user'
+
     case $ensure {
       'present': {
         # Require a local account only when its home must store a generated broker password.
         if ($password != undef or defined(Resource['basic_settings::login::user', $name])) {
+          # Share the names used by related resources and their dependencies.
+          $plugin = 'rabbitmq_management'
+
           # Generate a password for a managed local account when none was supplied.
           if ($password == undef) {
             # Set defualt values
-            $user_home = getparam(Resource['basic_settings::login::user', $name], 'home')
-            $user_require = [
+            $home = getparam(Resource['basic_settings::login::user', $name], 'home')
+            $prerequisites = [
               Package['pwgen'],
-              Rabbitmq::Plugin['rabbitmq_management'],
+              Rabbitmq::Plugin[$plugin],
             ]
 
             # Escape password file path and ownership before writing the generated password.
-            $password_file_shell = stdlib::shell_escape("${user_home}/.rabbitmq.password")
+            $password_file_shell = stdlib::shell_escape("${home}/.rabbitmq.password")
             $chown_spec_shell = stdlib::shell_escape("${name}:${name}")
 
             # Important, don't use --quiet here
-            $user_add_script = "TMPPASS=\$(/usr/bin/pwgen -s 26 1); /usr/bin/printf %s \"\$TMPPASS\" > ${password_file_shell}; /usr/bin/chown ${chown_spec_shell} ${password_file_shell}; /usr/bin/chmod 600 ${password_file_shell}; /usr/bin/printf %s \"\$TMPPASS\" | /usr/sbin/rabbitmqctl add_user ${name_shell}" # lint:ignore:140chars
+            $add_script = "TMPPASS=\$(/usr/bin/pwgen -s 26 1); /usr/bin/printf %s \"\$TMPPASS\" > ${password_file_shell}; /usr/bin/chown ${chown_spec_shell} ${password_file_shell}; /usr/bin/chmod 600 ${password_file_shell}; /usr/bin/printf %s \"\$TMPPASS\" | /usr/sbin/rabbitmqctl add_user ${name_shell}" # lint:ignore:140chars
 
             # Escape the complete add-user script before passing it to bash -c.
-            $user_add_script_shell = stdlib::shell_escape($user_add_script)
-            $user_addd = "/usr/bin/bash -c ${user_add_script_shell}"
+            $add_script_shell = stdlib::shell_escape($add_script)
+            $addd = "/usr/bin/bash -c ${add_script_shell}"
           } else {
             # Escape the supplied password before passing it to rabbitmqctl.
             $password_shell = stdlib::shell_escape($password)
-            $user_addd = Sensitive.new("/usr/sbin/rabbitmqctl add_user ${name_shell} ${password_shell}") # Important, don't use --quiet here
+            $addd = Sensitive.new("/usr/sbin/rabbitmqctl add_user ${name_shell} ${password_shell}") # Important, don't use --quiet here
 
             # Wait for the management plugin before creating the broker user.
-            $user_require = Rabbitmq::Plugin['rabbitmq_management']
+            $prerequisites = Rabbitmq::Plugin[$plugin]
           }
 
           # Create user
-          exec { "rabbitmq_management_user_${name}":
-            command => $user_addd,
+          exec { "${exec_title_prefix}_${name}":
+            command => $addd,
             unless  => $find,
-            require => $user_require,
+            require => $prerequisites,
           }
 
           # Set tags
           if ($tags != undef) {
             # Escape tag names before building the tag command and grep chain.
-            $user_tags_shell = $tags.map |$tag| { stdlib::shell_escape($tag) }
-            $user_tags_join = join($user_tags_shell, ' ')
-            $user_tags_search = join($user_tags_shell, ' | /usr/bin/grep ')
-            exec { "rabbitmq_management_user_${name}_tags":
-              command => "/usr/sbin/rabbitmqctl --quiet set_user_tags ${name_shell} ${user_tags_join}",
-              unless  => "/usr/sbin/rabbitmqctl --quiet list_users --no-table-headers | /usr/bin/grep ${name_shell} | /usr/bin/cut -f2 | /usr/bin/grep ${user_tags_search}", # lint:ignore:140chars
+            $tags_shell = $tags.map |$tag| { stdlib::shell_escape($tag) }
+            $tags_join = join($tags_shell, ' ')
+            $tags_search = join($tags_shell, ' | /usr/bin/grep ')
+            exec { "${exec_title_prefix}_${name}_tags":
+              command => "/usr/sbin/rabbitmqctl --quiet set_user_tags ${name_shell} ${tags_join}",
+              unless  => "/usr/sbin/rabbitmqctl --quiet list_users --no-table-headers | /usr/bin/grep ${name_shell} | /usr/bin/cut -f2 | /usr/bin/grep ${tags_search}", # lint:ignore:140chars
               require => [
                 Package['coreutils', 'grep'],
-                Exec["rabbitmq_management_user_${name}"],
+                Exec["${exec_title_prefix}_${name}"],
               ],
             }
           }
@@ -92,7 +98,7 @@ define rabbitmq::management::user (
       }
       'absent': {
         # Delete user
-        exec { "rabbitmq_management_user_${name}":
+        exec { "${exec_title_prefix}_${name}":
           onlyif  => $find,
           command => "/usr/sbin/rabbitmqctl --quiet delete_user ${name_shell}",
         }

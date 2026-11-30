@@ -29,37 +29,42 @@ node 'database.example.org' {
     require                   => Class['basic_settings'],
   }
 
+  # Share the names used by related resources and their dependencies.
+  $app_name = 'app'
+  $localhost = 'localhost'
+  $utf8mb4 = 'utf8mb4'
+
   # Initialize the application schema from an existing SQL import.
-  mysql::database { 'app':
+  mysql::database { $app_name:
     ensure  => present,
-    charset => 'utf8mb4',
-    collate => 'utf8mb4_unicode_ci',
-    import  => '/root/imports/app.sql',
+    charset => $utf8mb4,
+    collate => "${utf8mb4}_unicode_ci",
+    import  => "/root/imports/${app_name}.sql",
     require => Class['mysql'],
   }
 
   # Keep the application account local to this database host.
-  mysql::user { 'app':
+  mysql::user { $app_name:
     ensure           => present,
-    hostname         => 'localhost',
+    hostname         => $localhost,
     password         => lookup('mysql::app_password', Sensitive[String]),
     password_latency => 'password',
-    username         => 'app',
+    username         => $app_name,
     require          => Class['mysql'],
   }
 
   # Grant data access without allowing the application to delegate permissions.
-  mysql::grant { 'app_rw':
-    ensure       => present,
-    database     => 'app',
-    grant_option => false,
-    hostname     => 'localhost',
-    privileges   => ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
-    table        => '*',
-    username     => 'app',
-    require      => [
-      Mysql::Database['app'],
-      Mysql::User['app'],
+  mysql::grant { "${app_name}_rw":
+    ensure            => present,
+    database          => $app_name,
+    with_grant_option => false,
+    hostname          => $localhost,
+    privileges        => ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
+    table             => '*',
+    username          => $app_name,
+    require           => [
+      Mysql::Database[$app_name],
+      Mysql::User[$app_name],
     ],
   }
 }
@@ -87,73 +92,79 @@ node 'rabbitmq.example.org' {
     ssl_certificate_key => '/etc/letsencrypt/live/rabbitmq.example.org/privkey.pem',
     ssl_port            => 5671,
     ssl_protocols       => ['tlsv1.3', 'tlsv1.2'],
-    tcp_enable          => false,
-    tcp_port            => 5672,
+    enabled             => false,
+    port                => 5672,
   }
+
+  # Share the names used by related resources and their dependencies.
+  $database_account_name = 'app'
+  $failure_exchange = 'failure_exchange'
+  $failure_messages_queue = 'failure_messages'
+  $quorum = 'quorum'
 
   # Prepare the management API and CLI used by the application resources below.
   class { 'rabbitmq::management':
     admin_config_path  => '/etc/rabbitmq/rabbitmqadmin.conf',
     admin_enable       => true,
     admin_password     => lookup('rabbitmq::admin_password'),
-    default_queue_type => 'quorum',
+    default_queue_type => $quorum,
     port               => 15672,
     ssl_port           => 15671,
     require            => Class['rabbitmq::tcp'],
   }
 
   # Keep application messaging resources in a dedicated vhost.
-  rabbitmq::management::vhost { 'app':
+  rabbitmq::management::vhost { $database_account_name:
     ensure  => present,
-    type    => 'quorum',
+    type    => $quorum,
     require => Class['rabbitmq::management'],
   }
 
   # Route failed messages through a dedicated direct exchange.
-  rabbitmq::management::exchange { 'failure_exchange':
+  rabbitmq::management::exchange { $failure_exchange:
     ensure  => present,
     type    => 'direct',
-    vhost   => 'app',
-    require => Rabbitmq::Management::Vhost['app'],
+    vhost   => $database_account_name,
+    require => Rabbitmq::Management::Vhost[$database_account_name],
   }
 
   # Preserve failed messages in a durable quorum queue.
-  rabbitmq::management::queue { 'failure_messages':
+  rabbitmq::management::queue { $failure_messages_queue:
     ensure  => present,
     durable => true,
-    type    => 'quorum',
-    vhost   => 'app',
-    require => Rabbitmq::Management::Exchange['failure_exchange'],
+    type    => $quorum,
+    vhost   => $database_account_name,
+    require => Rabbitmq::Management::Exchange[$failure_exchange],
   }
 
   # Send rejected result messages to the failure exchange and routing key.
   rabbitmq::management::queue { 'result_messages':
     ensure    => present,
     arguments => {
-      'x-dead-letter-exchange'    => 'failure_exchange',
-      'x-dead-letter-routing-key' => 'failure_messages',
+      'x-dead-letter-exchange'    => $failure_exchange,
+      'x-dead-letter-routing-key' => $failure_messages_queue,
     },
     durable   => true,
-    type      => 'quorum',
-    vhost     => 'app',
-    require   => Rabbitmq::Management::Exchange['failure_exchange'],
+    type      => $quorum,
+    vhost     => $database_account_name,
+    require   => Rabbitmq::Management::Exchange[$failure_exchange],
   }
 
   # Connect the failure routing key to the queue that retains failed messages.
   rabbitmq::management::binding { 'failure_binding':
     ensure      => present,
-    destination => 'failure_messages',
-    routing_key => 'failure_messages',
-    source      => 'failure_exchange',
-    vhost       => 'app',
+    destination => $failure_messages_queue,
+    routing_key => $failure_messages_queue,
+    source      => $failure_exchange,
+    vhost       => $database_account_name,
     require     => [
-      Rabbitmq::Management::Exchange['failure_exchange'],
-      Rabbitmq::Management::Queue['failure_messages'],
+      Rabbitmq::Management::Exchange[$failure_exchange],
+      Rabbitmq::Management::Queue[$failure_messages_queue],
     ],
   }
 
   # Create an application account without management roles.
-  rabbitmq::management::user { 'app':
+  rabbitmq::management::user { $database_account_name:
     ensure   => present,
     password => lookup('rabbitmq::app_password'),
     tags     => [],
@@ -161,15 +172,15 @@ node 'rabbitmq.example.org' {
   }
 
   # Allow message access while keeping topology changes outside the application account.
-  rabbitmq::management::user::permissions { 'app_permissions':
+  rabbitmq::management::user::permissions { "${database_account_name}_permissions":
     configure => '',
     read      => '.*',
-    user      => 'app',
-    vhost     => 'app',
+    user      => $database_account_name,
+    vhost     => $database_account_name,
     write     => '.*',
     require   => [
-      Rabbitmq::Management::User['app'],
-      Rabbitmq::Management::Vhost['app'],
+      Rabbitmq::Management::User[$database_account_name],
+      Rabbitmq::Management::Vhost[$database_account_name],
     ],
   }
 }

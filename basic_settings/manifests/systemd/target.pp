@@ -41,9 +41,12 @@ define basic_settings::systemd::target (
   Boolean                   $stronger_requirements = true,
   Hash                      $unit                  = {},
 ) {
+  # Share the names used by related resources and their dependencies.
+  $systemd_name = 'systemd'
+
   # Check if systemd package is not defined
-  if (!defined(Package['systemd'])) {
-    package { 'systemd':
+  if (!defined(Package[$systemd_name])) {
+    package { $systemd_name:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
@@ -53,13 +56,13 @@ define basic_settings::systemd::target (
   include basic_settings::systemd::reload
 
   # Create systemd target file
-  file { "/etc/systemd/system/${title}.target":
+  file { "/etc/${systemd_name}/system/${title}.target":
     ensure  => $ensure,
     content => template('basic_settings/systemd/target'),
     owner   => 'root',
     group   => 'root',
     mode    => '0644', # See issue https://github.com/systemd/systemd/issues/770
-    notify  => Exec['systemd_daemon_reload'],
-    require => Package['systemd'],
+    notify  => Exec["${systemd_name}_daemon_reload"],
+    require => Package[$systemd_name],
   }
 }

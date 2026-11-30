@@ -318,10 +318,13 @@ class php8 (
 
   # Skip only when you have multiple PHP versions
   if (!$skip_default_files) {
+    # Use the same file titles when declaring and referencing managed files.
+    $php_custom_extensions_path = '/usr/lib/php/custom_extensions'
+
     # Custom extensions
-    file { '/usr/lib/php/custom_extensions':
+    file { $php_custom_extensions_path:
       ensure  => directory,
-      path    => '/usr/lib/php/custom_extensions',
+      path    => $php_custom_extensions_path,
       owner   => 'root',
       group   => 'root',
       mode    => '0755', # Import, otherwise non-root users will not be able to use PHP

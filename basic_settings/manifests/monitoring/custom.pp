@@ -139,12 +139,17 @@ define basic_settings::monitoring::custom (
 
       # Do thing based on package
       $file_ensure = $ensure ? { 'present' => 'file', default => $ensure }
+
+      # Share the names used by related resources and their dependencies.
+      $monitoring_plugin = 'monitoring_plugin'
+      $openitcockpit_agent = 'openitcockpit-agent'
+
       case $package_correct {
         'openitcockpit': {
           # Resolve this registration's name and the path of its own or shared executable.
           $script_name = "check_${name}"
           $script_owner = $script ? { undef => $name, default => $script }
-          $script_path = "/etc/openitcockpit-agent/plugins/check_${script_owner}"
+          $script_path = "/etc/${openitcockpit_agent}/plugins/check_${script_owner}"
 
           # Keep the monitoring executable outside the control of unprivileged users.
           $uid = 'root'
@@ -199,8 +204,8 @@ define basic_settings::monitoring::custom (
 
           # Create fragment for plugin
           if ($ensure == present and $register) {
-            concat::fragment { "monitoring_plugin_${name}":
-              target  => '/etc/openitcockpit-agent/customchecks.ini',
+            concat::fragment { "${monitoring_plugin}_${name}":
+              target  => "/etc/${openitcockpit_agent}/customchecks.ini",
               content => "\n[${script_name}] # ${friendly_correct}\ncommand = ${command}\ninterval = ${interval}\ntimeout = ${timeout}\nenabled = true\n", # lint:ignore:140chars
               order   => '10',
               require => $registration_require,
@@ -210,7 +215,7 @@ define basic_settings::monitoring::custom (
         default: {
           # Cleanup must retain the backend-owned path even after monitoring has been disabled.
           $script_path = $ensure ? {
-            absent  => "/etc/openitcockpit-agent/plugins/check_${name}",
+            absent  => "/etc/${openitcockpit_agent}/plugins/check_${name}",
             default => undef,
           }
           $uid = 'root'
@@ -245,21 +250,24 @@ define basic_settings::monitoring::custom (
 
         # Create sudo
         if ($root_required and $uid != 'root') {
+          # Reuse the package titles in installation and dependency declarations.
+          $sudo_package = 'sudo'
+
           # Provide sudo once when an active privileged check needs it.
-          if ($ensure == present and !defined(Package['sudo'])) {
-            package { 'sudo':
+          if ($ensure == present and !defined(Package[$sudo_package])) {
+            package { $sudo_package:
               ensure          => installed,
               install_options => ['--no-install-recommends', '--no-install-suggests'],
             }
           }
-          $sudo_cmnd = regsubst("monitoring_plugin_${name}", '[^A-Za-z0-9]', '_', 'G').upcase
-          file { "/etc/sudoers.d/${sudoers_prefix}25-monitoring_plugin_${name}":
+          $sudo_cmnd = regsubst("${monitoring_plugin}_${name}", '[^A-Za-z0-9]', '_', 'G').upcase
+          file { "/etc/sudoers.d/${sudoers_prefix}25-${monitoring_plugin}_${name}":
             ensure  => $file_ensure,
             owner   => 'root',
             group   => 'root',
             mode    => '0440',
             content => "# Managed by puppet\nCmnd_Alias ${sudo_cmnd} = ${script_path} * \nDefaults!${sudo_cmnd} !mail_always \n${uid} ALL=(root) NOPASSWD: ${sudo_cmnd}\n", # lint:ignore:140chars
-            require => Package['sudo'],
+            require => Package[$sudo_package],
           }
         }
       }

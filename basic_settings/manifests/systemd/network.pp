@@ -33,9 +33,12 @@ define basic_settings::systemd::network (
   Hash                      $ipv6_accept_ra = {},
   Hash                      $network        = {},
 ) {
+  # Share the names used by related resources and their dependencies.
+  $systemd_name = 'systemd'
+
   # Check if systemd package is not defined
-  if (!defined(Package['systemd'])) {
-    package { 'systemd':
+  if (!defined(Package[$systemd_name])) {
+    package { $systemd_name:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
@@ -45,13 +48,13 @@ define basic_settings::systemd::network (
   include basic_settings::systemd::reload
 
   # Create netwotk config
-  file { "/etc/systemd/network/${title}.network":
+  file { "/etc/${systemd_name}/network/${title}.network":
     ensure  => $ensure,
     content => template('basic_settings/systemd/network'),
     owner   => 'root',
     group   => 'root',
     mode    => '0644', # See issue https://github.com/systemd/systemd/issues/770
     notify  => Exec[$daemon_reload],
-    require => Package['systemd'],
+    require => Package[$systemd_name],
   }
 }

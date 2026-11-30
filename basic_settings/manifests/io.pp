@@ -43,10 +43,16 @@ class basic_settings::io (
   ]
   $default_packages_root = ['/usr/bin/lsblk']
 
+  # Share the names used by related resources and their dependencies.
+  $logrotate_name = 'logrotate'
+  $lvm2_package = 'lvm2'
+  $multipath_tools_boot_package = 'multipath-tools-boot'
+  $systemd_name = 'systemd'
+
   # Install default development packages
   package { [
       'fuse',
-      'logrotate',
+      $logrotate_name,
       'pbzip2',
       'pigz',
       'rsync',
@@ -65,7 +71,7 @@ class basic_settings::io (
   # Check if we need LVM
   if ($lvm_enable) {
     # Install LVM2 package
-    package { 'lvm2':
+    package { $lvm2_package:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
@@ -122,7 +128,7 @@ class basic_settings::io (
     ])
     $suspicious_packages_root = $default_packages_root
   } else {
-    package { 'lvm2':
+    package { $lvm2_package:
       ensure => purged,
     }
     $suspicious_packages = $default_packages
@@ -130,7 +136,7 @@ class basic_settings::io (
   }
 
   # Share package sets between installation and removal.
-  $multipath_packages = ['multipath-tools', 'multipath-tools-boot']
+  $multipath_packages = ['multipath-tools', $multipath_tools_boot_package]
   $nfs_server_packages = ['nfs-kernel-server', 'rpcbind']
 
   # Check if we need multipatp
@@ -142,16 +148,19 @@ class basic_settings::io (
       require         => Exec['multipath_cmdline'],
     }
 
+    # Use the service names consistently in configuration and resource references.
+    $multipathd_service = 'multipathd'
+
     # Enable multipathd service
-    service { 'multipathd':
+    service { $multipathd_service:
       ensure  => true,
       enable  => true,
-      require => Package['multipath-tools-boot'],
+      require => Package[$multipath_tools_boot_package],
     }
 
     # Create service check
     if (defined(Class['basic_settings::monitoring']) and $basic_settings::monitoring::package != 'none') {
-      basic_settings::monitoring::service { 'multipathd': }
+      basic_settings::monitoring::service { $multipathd_service: }
     }
 
     # Create multipart config
@@ -161,7 +170,7 @@ class basic_settings::io (
       owner  => 'root',
       group  => 'root',
       mode   => '0600',
-      notify => Service['multipathd'],
+      notify => Service[$multipathd_service],
     }
   } else {
     # Remove multipath
@@ -193,25 +202,25 @@ class basic_settings::io (
   }
 
   # Register the unit reload only when the systemd package dependency exists.
-  if (defined(Package['systemd'])) {
+  if (defined(Package[$systemd_name])) {
     # Use the shared reload for unit changes without containing it in this class.
     include basic_settings::systemd::reload
 
     # Create drop in for systemd journal service
     basic_settings::systemd::drop_in { 'journald_settings':
       target_unit => 'journald.conf',
-      path        => '/etc/systemd',
+      path        => "/etc/${systemd_name}",
       journal     => {
         'MaxLevelSyslog'  => 'warning',
         'MaxLevelConsole' => 'warning',
       },
-      require     => Package['systemd'],
+      require     => Package[$systemd_name],
     }
   }
 
   # Setup audit rules
   if (defined(Package['auditd'])) {
-    basic_settings::security::audit { 'logrotate':
+    basic_settings::security::audit { $logrotate_name:
       rules => [
         '-a never,exit -F arch=b32 -F exe=/usr/sbin/logrotate -F auid=unset',
         '-a never,exit -F arch=b64 -F exe=/usr/sbin/logrotate -F auid=unset',
@@ -219,12 +228,16 @@ class basic_settings::io (
       order => 2,
     }
     $suspicious_filter = $suspicious_packages - $suspicious_packages_root
-    basic_settings::security::audit { 'io':
+
+    # Share the names used by related resources and their dependencies.
+    $audit_key = 'io'
+
+    basic_settings::security::audit { $audit_key:
       rule_suspicious_packages => $suspicious_filter,
     }
 
     # Audit privileged I/O tools only when an originating login identity is available.
-    basic_settings::security::audit { 'io-root':
+    basic_settings::security::audit { "${audit_key}-root":
       rule_suspicious_packages => $suspicious_packages_root,
       rule_options             => ['-F auid!=unset'],
       order                    => 20,

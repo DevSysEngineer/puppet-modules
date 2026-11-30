@@ -28,6 +28,21 @@
 # @param cpu_governor
 #   CPU governor policy used for physical hosts. The default is `performance`.
 #
+# @param flavor
+#   Selects auto, generic, raspi or nvidia. Auto follows the running suffix: -generic and -raspi select their
+#   profiles; every other suffix, including -nvidia, leaves kernel packages unselected. Other kernel-class settings
+#   still apply. Explicit choices work before reboot.
+#   Generic installs linux-generic and removes raspi metapackages; on Ubuntu other than 26.04 it also installs
+#   release-specific generic HWE image and headers. Raspi installs linux-raspi and removes generic metapackages.
+#   Nvidia requires Ubuntu 24.04 with Facter architecture arm64 or aarch64; unsupported selection fails compilation.
+#   Without version it installs linux-nvidia-hwe-24.04 and linux-tools-nvidia-hwe-24.04 from Ubuntu sources,
+#   retaining linux-tools-common and existing generic kernels. This choice supplies no NVIDIA repository,
+#   GPU driver, CUDA, boot-entry selection or reboot. Verify boot configuration and reboot manually after checking
+#   the package plan.
+#   With bootloader => 'grub', the nvidia profile adds initcall_blacklist=tegra234_cbb_init,power_wrap_init to
+#   GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub. Changes run update-grub and take effect after a manual reboot.
+#   Recovery entries retain their empty extra command line. Other profiles omit the blacklist when managing GRUB.
+#
 # @param guest_agent_enable
 #   Installs the detected VM guest agent when `true`; purges it when `false`.
 #
@@ -64,29 +79,6 @@
 #
 # @param ip_version
 #   Selects IPv4-only (`4`) or dual-stack (`all`) behavior for kernel and network templates.
-#
-# @param kernel_flavor
-#   Selects auto, generic, raspi or nvidia. Auto follows the running suffix: -generic and -raspi select their
-#   profiles; every other suffix, including -nvidia, leaves kernel packages unselected. Other kernel-class settings
-#   still apply. Explicit choices work before reboot.
-#   Generic installs linux-generic and removes raspi metapackages; on Ubuntu other than 26.04 it also installs
-#   release-specific generic HWE image and headers. Raspi installs linux-raspi and removes generic metapackages.
-#   Nvidia requires Ubuntu 24.04 with Facter architecture arm64 or aarch64; unsupported selection fails compilation.
-#   Without kernel_version it installs linux-nvidia-hwe-24.04 and linux-tools-nvidia-hwe-24.04 from Ubuntu sources,
-#   retaining linux-tools-common and existing generic kernels. This choice supplies no NVIDIA repository,
-#   GPU driver, CUDA, boot-entry selection or reboot. Verify boot configuration and reboot manually after checking
-#   the package plan.
-#   With bootloader => 'grub', the nvidia profile adds initcall_blacklist=tegra234_cbb_init,power_wrap_init to
-#   GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub. Changes run update-grub and take effect after a manual reboot.
-#   Recovery entries retain their empty extra command line. Other profiles omit the blacklist when managing GRUB.
-#
-# @param kernel_version
-#   Optional full kernel release, for example 7.0.0-1019-nvidia; used only with kernel_flavor => 'nvidia'.
-#   Selects linux-image-<release>, linux-modules-<release>, linux-headers-<release> and linux-tools-<release> instead
-#   of the HWE metapackages. All four packages must exist in the configured APT sources; no fallback is used.
-#   Undef selects the HWE metapackages. Empty strings are invalid. Existing kernels and HWE metapackages are not
-#   removed or held; installed metapackages can still pull in newer kernels. This selects package names, not a
-#   Debian package version or a boot entry. Changing or clearing the value retains previously installed packages.
 #
 # @param memory_available_profiles
 #   Optional MemAvailable threshold profiles for memory-pressure monitoring.
@@ -138,12 +130,21 @@
 # @param usb_whitelist
 #   USB monitoring entries allowed without raising an unauthorized-device alert.
 #
+# @param version
+#   Optional full kernel release, for example 7.0.0-1019-nvidia; used only with flavor        => 'nvidia'.
+#   Selects linux-image-<release>, linux-modules-<release>, linux-headers-<release> and linux-tools-<release> instead
+#   of the HWE metapackages. All four packages must exist in the configured APT sources; no fallback is used.
+#   Undef selects the HWE metapackages. Empty strings are invalid. Existing kernels and HWE metapackages are not
+#   removed or held; installed metapackages can still pull in newer kernels. This selects package names, not a
+#   Debian package version or a boot entry. Changing or clearing the value retains previously installed packages.
+#
 # @api public
 class basic_settings::kernel (
   Optional[String]                           $antivirus_package         = undef,
   String                                     $bootloader                = 'grub',
   Integer                                    $connection_max            = 4096,
   String                                     $cpu_governor              = 'performance',
+  Enum['auto', 'generic', 'raspi', 'nvidia'] $flavor                    = 'auto',
   Boolean                                    $guest_agent_enable        = false,
   Optional[Boolean]                          $hardware_passthrough      = undef,
   Integer                                    $hugepages                 = 0,
@@ -153,8 +154,6 @@ class basic_settings::kernel (
   Boolean                                    $ip_ra_learn_prefix        = true,
   String                                     $ip_regdom                 = 'NL',
   Enum['all', '4']                           $ip_version                = 'all',
-  Enum['auto', 'generic', 'raspi', 'nvidia'] $kernel_flavor             = 'auto',
-  Optional[String[1]]                        $kernel_version            = undef,
   Optional[Array[Hash]]                      $memory_available_profiles = undef,
   Variant[Boolean, Integer[0]]               $mglru_enable              = true,
   Boolean                                    $mptcp_enable              = true,
@@ -167,30 +166,69 @@ class basic_settings::kernel (
   Array                                      $usb_any_requirements      = [],
   Array                                      $usb_expected              = [],
   Array                                      $usb_whitelist             = [],
+  Optional[String[1]]                        $version                   = undef,
 ) {
   # Set variables
   $os_name = $facts['os']['name'];
   $os_version = $facts['os']['release']['major']
 
+  # Share the names used by related resources and their dependencies.
+  $resource_prefix = 'kernel'
+
+  # Match the detected kernel and OS against the package selection below.
+  $generic_kernel_flavor = 'generic'
+  $nvidia_kernel_flavor = 'nvidia'
+  $raspi_kernel_flavor = 'raspi'
+  $ubuntu_os_name = 'Ubuntu'
+
   # Detect the currently running kernel without changing legacy automatic behavior.
   $detected_kernel_type = $facts['kernelrelease'] ? {
-    /-raspi$/   => 'raspi',
-    /-generic$/ => 'generic',
+    /-raspi$/   => $raspi_kernel_flavor,
+    /-generic$/ => $generic_kernel_flavor,
     default     => 'other',
   }
 
   # Use the selected kernel flavor even before the first reboot.
-  $kernel_type = $kernel_flavor ? {
+  $selected_flavor = $flavor ? {
     'auto'  => $detected_kernel_type,
-    default => $kernel_flavor,
+    default => $flavor,
   }
 
   # Apply the profile only when the selected kernel's platform prerequisite is satisfied.
-  if ($kernel_type != 'nvidia' or (
-      $os_name == 'Ubuntu' and $os_version == '24.04' and $facts['os']['architecture'] in ['aarch64', 'arm64']
+  if ($selected_flavor != $nvidia_kernel_flavor or (
+      $os_name == $ubuntu_os_name and $os_version == '24.04' and $facts['os']['architecture'] in ['aarch64', 'arm64']
   )) {
+    # Share the names used by related resources and their dependencies.
+    $amd_cpu_vendor = 'amd'
+    $bbr = 'bbr'
+    $coreutils_package = 'coreutils'
+    $dash_package = 'dash'
+    $dev_hugepages_mount = 'dev-hugepages.mount'
+    $dracut_core_package = 'dracut-core'
+    $dracut_package = 'dracut'
+    $fwupd_name = 'fwupd'
+    $fwupd_signed_package = 'fwupd-signed'
+    $grub2_common_package = 'grub2-common'
+    $hugetlb_group = 'hugetlb'
+    $hugetlb_hugepages_drop_in = 'hugetlb_hugepages'
+    $initramfs_tools_bin_package = 'initramfs-tools-bin'
+    $initramfs_tools_core_package = 'initramfs-tools-core'
+    $initramfs_tools_package = 'initramfs-tools'
+    $intel_cpu_vendor = 'intel'
+    $mglru_name = 'kernel_mglru'
+    $sysctl_reload_exec = 'kernel_sysctl_reload'
+    $transparent_hugepage_name = 'kernel_transparent_hugepage'
+    $libhugetlbfs_bin_package = 'libhugetlbfs-bin'
+    $linux_generic_package = 'linux-generic'
+    $linux_raspi_package = 'linux-raspi'
+    $linux_tools = 'linux-tools'
+    $sed_package = 'sed'
+    $systemd_boot_package = 'systemd-boot'
+    $systemd_package = 'systemd'
+    $tcp_congestion_control_name = 'tcp_congestion_control'
+
     # Detect systemd integration independently of the selected kernel flavor.
-    $systemd_enable = defined(Package['systemd'])
+    $systemd_enable = defined(Package[$systemd_package])
 
     # Serialize configured USB filters as literal shell words before rendering the monitoring assignments.
     $usb_whitelist_shell = stdlib::shell_escape(join($usb_whitelist, ' '))
@@ -345,7 +383,7 @@ class basic_settings::kernel (
       $security_lockdown_correct = $security_lockdown_requested
     } else {
       # Keep integrity lockdown when Secure Boot prevents disabling it.
-      $security_lockdown_correct = 'integrity'
+      $security_lockdown_correct = $security_lockdown_default
     }
 
     # Get IP versions
@@ -369,16 +407,16 @@ class basic_settings::kernel (
     $mptcp_value = bool2str($mptcp_enable, '1', '0')
 
     # Supply the interpreters and tools used by kernel commands and their guards.
-    $kernel_command_packages = [
+    $command_packages = [
       'bash',
-      'coreutils',
-      'dash',
+      $coreutils_package,
+      $dash_package,
       'grep',
       'procps',
-      'sed',
+      $sed_package,
       'util-linux',
     ]
-    stdlib::ensure_packages($kernel_command_packages, {
+    stdlib::ensure_packages($command_packages, {
       'ensure'          => 'installed',
       'install_options' => ['--no-install-recommends', '--no-install-suggests'],
     })
@@ -389,30 +427,34 @@ class basic_settings::kernel (
       'install_options' => ['--no-install-recommends', '--no-install-suggests'],
     })
 
-    $kernel_systemd_packages = concat($kernel_command_packages, ['systemd'])
+    $systemd_packages = concat($command_packages, [$systemd_package])
 
     # Guards run before their command, so the same runtime ordering applies to every kernel exec.
     Exec {
-      require => Package[$kernel_command_packages],
+      require => Package[$command_packages],
     }
 
     # Install extra packages when Ubuntu
-    case $kernel_type {
-      'generic': {
+    case $selected_flavor {
+      $generic_kernel_flavor: {
         # Install generic kernel
-        package { 'linux-generic':
+        package { $linux_generic_package:
           ensure          => installed,
           install_options => ['--no-install-recommends', '--no-install-suggests'],
         }
 
         # Remove raspi kernel
-        package { ['linux-raspi', 'linux-image-raspi', 'linux-headers-raspi']:
-          ensure  => purged,
-          require => Package['linux-generic'],
+        package { [
+            $linux_raspi_package,
+            'linux-image-raspi',
+            'linux-headers-raspi',
+          ]:
+            ensure  => purged,
+            require => Package[$linux_generic_package],
         }
 
         # Install generic HWE kernel
-        if ($os_name == 'Ubuntu' and $os_version != '26.04') {
+        if ($os_name == $ubuntu_os_name and $os_version != '26.04') {
           package { [
               "linux-image-generic-hwe-${os_version}",
               "linux-headers-generic-hwe-${os_version}",
@@ -422,33 +464,36 @@ class basic_settings::kernel (
           }
         }
       }
-      'raspi': {
+      $raspi_kernel_flavor: {
         # Install raspi kernel
-        package { 'linux-raspi':
+        package { $linux_raspi_package:
           ensure          => installed,
           install_options => ['--no-install-recommends', '--no-install-suggests'],
         }
 
         # Remove generic kernel
         package { [
-            'linux-generic',
+            $linux_generic_package,
             'linux-image-generic',
             'linux-headers-generic',
           ]:
             ensure          => purged,
             install_options => ['--no-install-recommends', '--no-install-suggests'],
-            require         => Package['linux-raspi'],
+            require         => Package[$linux_raspi_package],
         }
       }
-      'nvidia': {
+      $nvidia_kernel_flavor: {
         # Share the selected package names with the caller's APT-refresh ordering.
-        $nvidia_kernel_packages = $kernel_version ? {
-          undef   => ['linux-nvidia-hwe-24.04', 'linux-tools-nvidia-hwe-24.04'],
+        $nvidia_kernel_packages = $version ? {
+          undef   => [
+            "linux-${nvidia_kernel_flavor}-hwe-24.04",
+            "${linux_tools}-${nvidia_kernel_flavor}-hwe-24.04",
+          ],
           default => [
-            "linux-image-${kernel_version}",
-            "linux-modules-${kernel_version}",
-            "linux-headers-${kernel_version}",
-            "linux-tools-${kernel_version}",
+            "linux-image-${version}",
+            "linux-modules-${version}",
+            "linux-headers-${version}",
+            "${linux_tools}-${version}",
           ],
         }
 
@@ -469,29 +514,32 @@ class basic_settings::kernel (
       $hugepages_shm_group = 7000
 
       # Install libhugetlbfs package
-      package { 'libhugetlbfs-bin':
+      package { $libhugetlbfs_bin_package:
         ensure          => installed,
         install_options => ['--no-install-recommends', '--no-install-suggests'],
       }
 
       # Remove group
-      group { 'hugetlb':
+      group { $hugetlb_group:
         ensure  => present,
         gid     => $hugepages_shm_group,
-        require => Package['libhugetlbfs-bin'],
+        require => Package[$libhugetlbfs_bin_package],
       }
 
       # Create drop in for dev-hugepages mount
-      basic_settings::systemd::drop_in { 'hugetlb_hugepages':
-        target_unit => 'dev-hugepages.mount',
+      basic_settings::systemd::drop_in { $hugetlb_hugepages_drop_in:
+        target_unit => $dev_hugepages_mount,
         mount       => {
           'Options' => "mode=1770,gid=${hugepages_shm_group}",
         },
-        require     => Group['hugetlb'],
+        require     => Group[$hugetlb_group],
       }
 
+      # Use the service names consistently in configuration and resource references.
+      $dev_hugepages_shmmax_name = 'dev-hugepages-shmmax'
+
       # Create systemd service. Keep /dev visible because hugeadm may inspect the hugetlbfs mount at /dev/hugepages.
-      basic_settings::systemd::service { 'dev-hugepages-shmmax':
+      basic_settings::systemd::service { $dev_hugepages_shmmax_name:
         description => 'Hugespages recommended shmmax service',
         service     => {
           'ExecStart'               => '/usr/bin/hugeadm --set-recommended-shmmax',
@@ -510,46 +558,46 @@ class basic_settings::kernel (
           'UMask'                   => '0077',
         },
         unit        => stdlib::merge($unit_failure, {
-            'Requires' => 'dev-hugepages.mount',
-            'After'    => 'dev-hugepages.mount',
+            'Requires' => $dev_hugepages_mount,
+            'After'    => $dev_hugepages_mount,
         }),
         install     => {
-          'WantedBy' => 'dev-hugepages.mount',
+          'WantedBy' => $dev_hugepages_mount,
         },
       }
 
       # Reload sysctl deamon
-      exec { 'kernel_sysctl_reload':
-        command     => '/usr/bin/bash -c "/usr/bin/systemctl start dev-hugepages-shmmax.service && /usr/sbin/sysctl --system"',
+      exec { $sysctl_reload_exec:
+        command     => "/usr/bin/bash -c \"/usr/bin/systemctl start ${dev_hugepages_shmmax_name}.service && /usr/sbin/sysctl --system\"",
         refreshonly => true,
-        require     => Package[$kernel_systemd_packages],
+        require     => Package[$systemd_packages],
       }
     } else {
       # Set variable
       $hugepages_shm_group = 0
 
       # Install libhugetlbfs package
-      package { 'libhugetlbfs-bin':
+      package { $libhugetlbfs_bin_package:
         ensure => purged,
       }
 
       # Remove group
-      group { 'hugetlb':
+      group { $hugetlb_group:
         ensure  => absent,
-        require => Package['libhugetlbfs-bin'],
+        require => Package[$libhugetlbfs_bin_package],
       }
 
       # Remove drop in for dev-hugepages mount
-      if (defined(Package['systemd'])) {
-        basic_settings::systemd::drop_in { 'hugetlb_hugepages':
+      if (defined(Package[$systemd_package])) {
+        basic_settings::systemd::drop_in { $hugetlb_hugepages_drop_in:
           ensure      => absent,
-          target_unit => 'dev-hugepages.mount',
-          require     => Group['hugetlb'],
+          target_unit => $dev_hugepages_mount,
+          require     => Group[$hugetlb_group],
         }
       }
 
       # Reload sysctl deamon
-      exec { 'kernel_sysctl_reload':
+      exec { $sysctl_reload_exec:
         command     => '/usr/sbin/sysctl --system',
         refreshonly => true,
       }
@@ -566,9 +614,9 @@ class basic_settings::kernel (
     ]
 
     # NVIDIA kernel tools require linux-tools-common.
-    $unnecessary_kernel_tools = $kernel_type ? {
-      'nvidia' => [],
-      default  => ['linux-tools-common'],
+    $unnecessary_kernel_tools = $selected_flavor ? {
+      $nvidia_kernel_flavor => [],
+      default  => ["${linux_tools}-common"],
     }
     $packages_to_purge = concat($unnecessary_packages, $unnecessary_kernel_tools)
 
@@ -584,7 +632,7 @@ class basic_settings::kernel (
       owner   => 'root',
       group   => 'root',
       mode    => '0600',
-      notify  => Exec['kernel_sysctl_reload'],
+      notify  => Exec[$sysctl_reload_exec],
     }
 
     # Create sysctl config
@@ -596,7 +644,7 @@ class basic_settings::kernel (
       force   => true,
       purge   => true,
       recurse => true,
-      notify  => Exec['kernel_sysctl_reload'],
+      notify  => Exec[$sysctl_reload_exec],
     }
 
     # Create sysctl network config
@@ -606,7 +654,7 @@ class basic_settings::kernel (
       owner   => 'root',
       group   => 'root',
       mode    => '0600',
-      notify  => Exec['kernel_sysctl_reload'],
+      notify  => Exec[$sysctl_reload_exec],
     }
 
     # Create sysctl memory config
@@ -616,7 +664,7 @@ class basic_settings::kernel (
       owner   => 'root',
       group   => 'root',
       mode    => '0600',
-      notify  => Exec['kernel_sysctl_reload'],
+      notify  => Exec[$sysctl_reload_exec],
     }
 
     # Create symlink
@@ -626,7 +674,7 @@ class basic_settings::kernel (
       group  => 'root',
       target => '/etc/sysctl.conf',
       force  => true,
-      notify => Exec['kernel_sysctl_reload'],
+      notify => Exec[$sysctl_reload_exec],
     }
 
     # Set apparmor state
@@ -650,10 +698,10 @@ class basic_settings::kernel (
     # Set CPU manufacturer
     if ($cpu_processor =~ 'AMD') {
       # Select AMD-specific CPU tuning.
-      $cpu_manufacturer = 'amd'
+      $cpu_manufacturer = $amd_cpu_vendor
     } elsif ($cpu_processor =~ 'Intel') {
       # Select Intel-specific CPU tuning.
-      $cpu_manufacturer = 'intel'
+      $cpu_manufacturer = $intel_cpu_vendor
     } else {
       # Leave the CPU family unset when no known vendor matches.
       $cpu_manufacturer = undef
@@ -666,7 +714,7 @@ class basic_settings::kernel (
       case $cpu_governor_correct {
         'performance': {
           case $cpu_manufacturer {
-            'amd', 'intel': {
+            $amd_cpu_vendor, $intel_cpu_vendor: {
               # Apply the physical-host performance profile for supported AMD and Intel CPUs.
               $cpu_boost = 1
               $cpu_idle_max_cstate = 1
@@ -695,7 +743,7 @@ class basic_settings::kernel (
         $cpu_boost_check_script = "if [ ! -f /sys/devices/system/cpu/cpufreq/boost ]; then exit 1; fi; if [ \$(/usr/bin/cat /sys/devices/system/cpu/cpufreq/boost) -eq ${cpu_boost_shell} ]; then exit 1; else exit 0; fi" # lint:ignore:140chars
 
         # Run the POSIX guard and redirection in the resource's shell.
-        exec { 'kernel_cpu_boost':
+        exec { "${resource_prefix}_cpu_boost":
           provider => shell,
           command  => 'printf "%s\n" 1 > /sys/devices/system/cpu/cpufreq/boost',
           onlyif   => $cpu_boost_check_script,
@@ -713,36 +761,36 @@ class basic_settings::kernel (
     if ($hardware_passthrough_correct) {
       # Install firmware packages
       if ($facts['secure_boot_enabled']) {
-        package { ['fwupd', 'fwupd-signed']:
+        package { [$fwupd_name, $fwupd_signed_package]:
           ensure          => installed,
           install_options => ['--no-install-recommends', '--no-install-suggests'],
         }
       } else {
-        package { 'fwupd':
+        package { $fwupd_name:
           ensure          => installed,
           install_options => ['--no-install-recommends', '--no-install-suggests'],
         }
       }
 
       # Set fwupd-refresh
-      service { 'fwupd-refresh.timer':
+      service { "${fwupd_name}-refresh.timer":
         ensure  => true,
         enable  => true,
-        require => Package['fwupd'],
+        require => Package[$fwupd_name],
       }
     } else {
       # Remove firmware packages
-      package { ['fwupd', 'fwupd-signed', 'rpi-eeprom-update']:
+      package { [$fwupd_name, $fwupd_signed_package, 'rpi-eeprom-update']:
         ensure => purged,
       }
     }
 
     # Share the dracut package set between installation, rebuild ordering and removal.
-    $dracut_packages = ['dracut', 'dracut-core']
+    $dracut_packages = [$dracut_package, $dracut_core_package]
 
     # Install ram disk package
     case $ram_disk_package {
-      'dracut': {
+      $dracut_package: {
         # Install packages
         $ram_disk_require = $dracut_packages
         package { $dracut_packages:
@@ -752,25 +800,28 @@ class basic_settings::kernel (
 
         # Remove unused packages
         package {[
-            'initramfs-tools',
-            'initramfs-tools-bin',
-            'initramfs-tools-core',
+            $initramfs_tools_package,
+            $initramfs_tools_bin_package,
+            $initramfs_tools_core_package,
           ]:
             ensure  => purged,
-            require => Package['dracut-core'],
+            require => Package[$dracut_core_package],
         }
       }
       'initramfs': {
+        # Build the related settings from their shared names.
+        $dhcpcd_base = 'dhcpcd-base'
+
         # Install packages
-        if ($os_name == 'Ubuntu') {
+        if ($os_name == $ubuntu_os_name) {
           # Use the Ubuntu 24.04 initramfs dependency set for that release.
           if ($os_version == '24.04') {
             # Include the split initramfs binary package in Ubuntu 24.04 rebuild ordering.
             $ram_disk_require = [
-              'dhcpcd-base',
-              'initramfs-tools',
-              'initramfs-tools-bin',
-              'initramfs-tools-core',
+              $dhcpcd_base,
+              $initramfs_tools_package,
+              $initramfs_tools_bin_package,
+              $initramfs_tools_core_package,
             ]
             package { $ram_disk_require:
               ensure          => installed,
@@ -778,7 +829,11 @@ class basic_settings::kernel (
             }
           } else {
             # Order initramfs rebuilds after the DHCP helper and core initramfs packages.
-            $ram_disk_require = ['dhcpcd-base', 'initramfs-tools', 'initramfs-tools-core']
+            $ram_disk_require = [
+              $dhcpcd_base,
+              $initramfs_tools_package,
+              $initramfs_tools_core_package,
+            ]
             package { $ram_disk_require:
               ensure          => installed,
               install_options => ['--no-install-recommends', '--no-install-suggests'],
@@ -786,7 +841,11 @@ class basic_settings::kernel (
           }
         } else {
           # Order initramfs rebuilds after the DHCP helper and core initramfs packages.
-          $ram_disk_require = ['dhcpcd-base', 'initramfs-tools', 'initramfs-tools-core']
+          $ram_disk_require = [
+            $dhcpcd_base,
+            $initramfs_tools_package,
+            $initramfs_tools_core_package,
+          ]
           package { $ram_disk_require:
             ensure          => installed,
             install_options => ['--no-install-recommends', '--no-install-suggests'],
@@ -796,7 +855,7 @@ class basic_settings::kernel (
         # Remove unused packages
         package { $dracut_packages:
           ensure  => purged,
-          require => Package['initramfs-tools-core'],
+          require => Package[$initramfs_tools_core_package],
         }
       }
       default: {
@@ -805,8 +864,8 @@ class basic_settings::kernel (
     }
 
     # Set boot options
-    case $kernel_type {
-      'raspi': {
+    case $selected_flavor {
+      $raspi_kernel_flavor: {
         file { '/boot/firmware/config.txt':
           ensure  => file,
           content => template('basic_settings/kernel/boot.txt'),
@@ -828,7 +887,7 @@ class basic_settings::kernel (
         }
 
         # Purge bootloaders
-        package { ['grub2-common', 'systemd-boot']:
+        package { [$grub2_common_package, $systemd_boot_package]:
           ensure => purged,
         }
 
@@ -836,41 +895,47 @@ class basic_settings::kernel (
         $bootloader_packages = []
       }
       default: {
+        # Use the same file titles when declaring and referencing managed files.
+        $grub = 'grub'
+
         # Setup bootloader
         case $bootloader {
-          'grub': {
+          $grub: {
             # Set boot loader packages
-            $bootloader_packages = ['/usr/sbin/update-grub']
-            $grub_command_packages = concat($kernel_command_packages, ['grub2-common'])
+            $bootloader_packages = ["/usr/sbin/update-${grub}"]
+            $grub_command_packages = concat($command_packages, [$grub2_common_package])
 
             # Install package
-            package { 'grub2-common':
+            package { $grub2_common_package:
               ensure          => installed,
               install_options => ['--no-install-recommends', '--no-install-suggests'],
-              require         => Package['initramfs-tools-core'],
+              require         => Package[$initramfs_tools_core_package],
             }
 
             # Remove unnecessary packages
-            package { 'systemd-boot':
+            package { $systemd_boot_package:
               ensure  => purged,
-              require => Package['grub2-common'],
+              require => Package[$grub2_common_package],
             }
 
+            # Use the same exec titles in refresh and ordering relationships.
+            $grub_update_exec = 'kernel_grub_update'
+
             # Reload sysctl deamon
-            exec { 'kernel_grub_update':
-              command     => '/usr/sbin/update-grub',
+            exec { $grub_update_exec:
+              command     => "/usr/sbin/update-${grub}",
               refreshonly => true,
               require     => Package[$grub_command_packages],
             }
 
             # Create custom grub config
-            file { '/etc/default/grub':
+            file { "/etc/default/${grub}":
               ensure  => file,
               content => template('basic_settings/kernel/grub'),
               owner   => 'root',
               group   => 'root',
               mode    => '0600',
-              notify  => Exec['kernel_grub_update'],
+              notify  => Exec[$grub_update_exec],
             }
           }
           default: {
@@ -901,79 +966,87 @@ class basic_settings::kernel (
 
     # Setup TCP
     case $tcp_congestion_control {
-      'bbr': {
-        exec { 'tcp_congestion_control':
+      $bbr: {
+        exec { $tcp_congestion_control_name:
           provider => shell,
-          command  => '/usr/bin/printf "net.core.default_qdisc=fq\nnet.ipv4.tcp_congestion_control=bbr" > /etc/sysctl.d/20-tcp_congestion_control.conf; /usr/bin/chmod 600 /etc/sysctl.d/20-tcp_congestion_control.conf; /usr/sbin/sysctl -p /etc/sysctl.d/20-tcp_congestion_control.conf', # lint:ignore:140chars
+          command  => "/usr/bin/printf \"net.core.default_qdisc=fq\\nnet.ipv4.${tcp_congestion_control_name}=${bbr}\" > /etc/sysctl.d/20-${tcp_congestion_control_name}.conf; /usr/bin/chmod 600 /etc/sysctl.d/20-${tcp_congestion_control_name}.conf; /usr/sbin/sysctl -p /etc/sysctl.d/20-${tcp_congestion_control_name}.conf", # lint:ignore:140chars
           onlyif   => [
-            'test ! -f /etc/sysctl.d/20-tcp_congestion_control.conf',
+            "test ! -f /etc/sysctl.d/20-${tcp_congestion_control_name}.conf",
             'test 4 -eq $(/usr/bin/cat /boot/config-$(/usr/bin/uname -r) | /usr/bin/grep -c -E \'CONFIG_TCP_CONG_BBR|CONFIG_NET_SCH_FQ\')',
           ], # lint:ignore:140chars
         }
       }
       default: {
-        exec { 'tcp_congestion_control':
+        exec { $tcp_congestion_control_name:
           provider => shell,
-          command  => '/usr/bin/rm /etc/sysctl.d/20-tcp_congestion_control.conf',
-          onlyif   => 'test -e /etc/sysctl.d/20-tcp_congestion_control.conf',
-          notify   => Exec['kernel_sysctl_reload'],
+          command  => "/usr/bin/rm /etc/sysctl.d/20-${tcp_congestion_control_name}.conf",
+          onlyif   => "test -e /etc/sysctl.d/20-${tcp_congestion_control_name}.conf",
+          notify   => Exec[$sysctl_reload_exec],
         }
       }
     }
 
     # Improve kernel I/O without storing root-exec state in a predictable /tmp path.
-    $kernel_io_device_script = 'dev=$(/usr/bin/lsblk -oMOUNTPOINT,PKNAME -P -M | /usr/bin/sed -n "s/^MOUNTPOINT=\"\/\" PKNAME=\"\([^\"]*\)\".*/\1/p" | /usr/bin/sed "s/[0-9]*$//" | /usr/bin/sed -n "1p")' # lint:ignore:140chars
-    $kernel_io_command_script = "${kernel_io_device_script}; [ -n \"\$dev\" ] || exit 0; [ -w \"/sys/block/\${dev}/queue/scheduler\" ] || exit 0; /usr/bin/printf %s none > \"/sys/block/\${dev}/queue/scheduler\"" # lint:ignore:140chars
-    $kernel_io_check_script = "${kernel_io_device_script}; [ -n \"\$dev\" ] || exit 1; [ -r \"/sys/block/\${dev}/queue/scheduler\" ] || exit 1; if /usr/bin/grep -q '\\[none\\]' \"/sys/block/\${dev}/queue/scheduler\"; then exit 1; fi; exit 0" # lint:ignore:140chars
+    $io_device_script = 'dev=$(/usr/bin/lsblk -oMOUNTPOINT,PKNAME -P -M | /usr/bin/sed -n "s/^MOUNTPOINT=\"\/\" PKNAME=\"\([^\"]*\)\".*/\1/p" | /usr/bin/sed "s/[0-9]*$//" | /usr/bin/sed -n "1p")' # lint:ignore:140chars
+    $io_command_script = "${io_device_script}; [ -n \"\$dev\" ] || exit 0; [ -w \"/sys/block/\${dev}/queue/scheduler\" ] || exit 0; /usr/bin/printf %s none > \"/sys/block/\${dev}/queue/scheduler\"" # lint:ignore:140chars
+    $io_check_script = "${io_device_script}; [ -n \"\$dev\" ] || exit 1; [ -r \"/sys/block/\${dev}/queue/scheduler\" ] || exit 1; if /usr/bin/grep -q '\\[none\\]' \"/sys/block/\${dev}/queue/scheduler\"; then exit 1; fi; exit 0" # lint:ignore:140chars
 
     # The scripts use POSIX syntax; dynamic values are already quoted inside them.
-    exec { 'kernel_io':
+    exec { "${resource_prefix}_io":
       provider => shell,
-      command  => $kernel_io_command_script,
-      onlyif   => $kernel_io_check_script,
+      command  => $io_command_script,
+      onlyif   => $io_check_script,
     }
 
+    # The write and guard for each THP setting address the same sysfs directory.
+    $thp_sysfs_dir = "/sys/${resource_prefix}/mm/transparent_hugepage"
+
     # Activate transparent hugepage modus
-    exec { 'kernel_transparent_hugepage':
+    exec { $transparent_hugepage_name:
       provider => shell,
-      command  => 'printf "%s\n" madvise > /sys/kernel/mm/transparent_hugepage/enabled',
-      onlyif   => 'if [ $(/usr/bin/grep -c \'\\[madvise\\]\' /sys/kernel/mm/transparent_hugepage/enabled) -eq 0 ]; then exit 0; fi; exit 1', # lint:ignore:140chars
+      command  => "printf \"%s\\n\" madvise > ${thp_sysfs_dir}/enabled",
+      onlyif   => "if [ \$(/usr/bin/grep -c '\\[madvise\\]' ${thp_sysfs_dir}/enabled) -eq 0 ]; then exit 0; fi; exit 1", # lint:ignore:140chars
     }
 
     # Activate transparent hugepage defrag
-    exec { 'kernel_transparent_hugepage_defrag':
+    exec { "${transparent_hugepage_name}_defrag":
       provider => shell,
-      command  => 'printf "%s\n" madvise > /sys/kernel/mm/transparent_hugepage/defrag',
-      onlyif   => 'if [ $(/usr/bin/grep -c \'\\[madvise\\]\' /sys/kernel/mm/transparent_hugepage/defrag) -eq 0 ]; then exit 0; fi; exit 1', # lint:ignore:140chars
+      command  => "printf \"%s\\n\" madvise > ${thp_sysfs_dir}/defrag",
+      onlyif   => "if [ \$(/usr/bin/grep -c '\\[madvise\\]' ${thp_sysfs_dir}/defrag) -eq 0 ]; then exit 0; fi; exit 1", # lint:ignore:140chars
     }
+
+    # Use the kernel Multi-Gen LRU attributes for both state checks and updates.
+    $mglru_sysfs_dir = "/sys/${resource_prefix}/mm/lru_gen"
+    $mglru_ttl_attribute = 'min_ttl_ms'
+    $mglru_ttl_path = "${mglru_sysfs_dir}/${mglru_ttl_attribute}"
 
     # Kernel Multi-Gen LRU
     if ($mglru_active) {
-      exec { 'kernel_mglru':
+      exec { $mglru_name:
         provider => shell,
-        command  => 'printf "%s\n" y > /sys/kernel/mm/lru_gen/enabled',
-        onlyif   => 'if [ $(/usr/bin/grep -c \'0x0003\|0x0007\' /sys/kernel/mm/lru_gen/enabled) -eq 0 ]; then exit 0; fi; exit 1',
+        command  => "printf \"%s\\n\" y > ${mglru_sysfs_dir}/enabled",
+        onlyif   => "if [ \$(/usr/bin/grep -c '0x0003\\|0x0007' ${mglru_sysfs_dir}/enabled) -eq 0 ]; then exit 0; fi; exit 1",
       }
     } else {
-      exec { 'kernel_mglru':
+      exec { $mglru_name:
         provider => shell,
-        command  => 'printf "%s\n" n > /sys/kernel/mm/lru_gen/enabled',
-        onlyif   => 'if [ $(/usr/bin/grep -c \'0x0000\' /sys/kernel/mm/lru_gen/enabled) -eq 0 ]; then exit 0; fi; exit 1',
+        command  => "printf \"%s\\n\" n > ${mglru_sysfs_dir}/enabled",
+        onlyif   => "if [ \$(/usr/bin/grep -c '0x0000' ${mglru_sysfs_dir}/enabled) -eq 0 ]; then exit 0; fi; exit 1",
       }
     }
 
     # Kernel Multi-Gen LRU thrashing prevention
     # Escape the MGLRU value before writing it and checking the current kernel state.
     $mglru_min_ttl_ms_shell = stdlib::shell_escape($mglru_min_ttl_ms_correct)
-    $mglru_min_ttl_ms_check_script = "if [ \$(/usr/bin/grep -c ${mglru_min_ttl_ms_shell} /sys/kernel/mm/lru_gen/min_ttl_ms) -eq 0 ]; then exit 0; fi; exit 1" # lint:ignore:140chars
+    $mglru_min_ttl_ms_check_script = "if [ \$(/usr/bin/grep -c ${mglru_min_ttl_ms_shell} ${mglru_ttl_path}) -eq 0 ]; then exit 0; fi; exit 1" # lint:ignore:140chars
 
-    exec { 'kernel_mglru_min_ttl_ms':
+    exec { "${mglru_name}_${mglru_ttl_attribute}":
       provider => shell,
-      command  => "printf %s ${mglru_min_ttl_ms_shell} > /sys/kernel/mm/lru_gen/min_ttl_ms",
+      command  => "printf %s ${mglru_min_ttl_ms_shell} > ${mglru_ttl_path}",
       onlyif   => $mglru_min_ttl_ms_check_script,
       require  => [
-        Package[$kernel_command_packages],
-        Exec['kernel_mglru'],
+        Package[$command_packages],
+        Exec[$mglru_name],
       ],
     }
 
@@ -981,11 +1054,11 @@ class basic_settings::kernel (
     # Escape lockdown values before writing them and checking the current kernel state.
     $security_lockdown_correct_shell = stdlib::shell_escape($security_lockdown_correct)
     $security_lockdown_pattern_shell = stdlib::shell_escape("\\[${security_lockdown_correct}\\]")
-    $security_lockdown_check_script = "if [ \$(/usr/bin/grep -c ${security_lockdown_pattern_shell} /sys/kernel/security/lockdown) -eq 0 ]; then exit 0; fi; exit 1" # lint:ignore:140chars
+    $security_lockdown_check_script = "if [ \$(/usr/bin/grep -c ${security_lockdown_pattern_shell} /sys/${resource_prefix}/security/lockdown) -eq 0 ]; then exit 0; fi; exit 1" # lint:ignore:140chars
 
-    exec { 'kernel_security_lockdown':
+    exec { "${resource_prefix}_security_lockdown":
       provider => shell,
-      command  => "printf %s ${security_lockdown_correct_shell} > /sys/kernel/security/lockdown",
+      command  => "printf %s ${security_lockdown_correct_shell} > /sys/${resource_prefix}/security/lockdown",
       onlyif   => $security_lockdown_check_script,
     }
 
@@ -1009,7 +1082,7 @@ class basic_settings::kernel (
     if ($monitoring_enable and $basic_settings::monitoring::package != 'none') {
       # Both checks use awk; coreutils and sed are installed with the kernel tools above.
       $monitoring_packages = ['mawk']
-      $monitoring_required_packages = concat(['coreutils', 'dash'], $monitoring_packages, ['sed'])
+      $monitoring_required_packages = concat([$coreutils_package, $dash_package], $monitoring_packages, [$sed_package])
 
       stdlib::ensure_packages($monitoring_packages, {
         'ensure'          => 'installed',
@@ -1035,7 +1108,7 @@ class basic_settings::kernel (
     if (defined(Package['auditd'])) {
       # Exclude executables already covered by the root audit rules.
       $suspicious_filter = $suspicious_packages - $suspicious_packages_root
-      basic_settings::security::audit { 'kernel':
+      basic_settings::security::audit { $resource_prefix:
         rules                    => [
           '# Injection',
           '# These rules watch for code injection by the ptrace facility.',
@@ -1056,8 +1129,8 @@ class basic_settings::kernel (
           '-a always,exit -F arch=b32 -F path=/etc/sysctl.d -F perm=wa -F key=sysctl',
           '-a always,exit -F arch=b64 -F path=/etc/sysctl.d -F perm=wa -F key=sysctl',
           '# Kernel modules',
-          '-a always,exit -F arch=b32 -S init_module -S delete_module -F key=kernel_modules',
-          '-a always,exit -F arch=b64 -S init_module -S delete_module -F key=kernel_modules',
+          "-a always,exit -F arch=b32 -S init_module -S delete_module -F key=${resource_prefix}_modules",
+          "-a always,exit -F arch=b64 -S init_module -S delete_module -F key=${resource_prefix}_modules",
           '# Modprobe configuration',
           '-a always,exit -F arch=b32 -F path=/etc/modprobe.conf -F perm=wa -F key=modprobe',
           '-a always,exit -F arch=b64 -F path=/etc/modprobe.conf -F perm=wa -F key=modprobe',
@@ -1069,19 +1142,19 @@ class basic_settings::kernel (
       }
 
       # Retain login attribution when auditing privileged kernel tools.
-      basic_settings::security::audit { 'kernel-root':
+      basic_settings::security::audit { "${resource_prefix}-root":
         rule_suspicious_packages => $suspicious_packages_root,
         rule_options             => ['-F auid!=unset'],
         order                    => 10,
       }
 
       # Ignore current working directory records
-      basic_settings::security::audit { 'kernel-cwd':
+      basic_settings::security::audit { "${resource_prefix}-cwd":
         rules => ['-a always,exclude -F msgtype=CWD'], # Special case, don't use never,exit
         order => 1,
       }
     }
   } else {
-    fail('NVIDIA DGX Spark kernel requires Ubuntu 24.04 ARM64')
+    fail("NVIDIA DGX Spark ${resource_prefix} requires ${ubuntu_os_name} 24.04 ARM64")
   }
 }

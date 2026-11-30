@@ -13,7 +13,7 @@ MAIL=$(command -v mail 2>/dev/null)
 
 # Set the default recipient and sender
 MAIL_TO=<%= @mail_to_shell %>
-MAIL_FROM=<%= @monitoring_mail_from_shell %>
+MAIL_FROM=<%= @mail_from_shell %>
 
 # Keep the interface small: optional recipient/sender overrides, then one
 # required subject. The message body is passed through stdin.

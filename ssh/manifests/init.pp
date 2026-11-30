@@ -73,20 +73,29 @@ class ssh (
   Optional[Integer]        $port_alternative              = undef,
   Optional[Array]          $port_alternative_allow_users  = undef,
 ) {
+  # Share the names used by related resources and their dependencies.
+  $ecdsa = 'ecdsa'
+  $ed25519 = 'ed25519'
+  $openssh_server_package = 'openssh-server'
+  $rsa = 'rsa'
+  $service_name = 'ssh'
+  $sshd_config = 'sshd_config'
+  $systemd_package = 'systemd'
+
   # Required packages for SSHD
-  package { ['openssh-server', 'openssh-client']:
+  package { [$openssh_server_package, 'openssh-client']:
     ensure          => installed,
     install_options => ['--no-install-recommends', '--no-install-suggests'],
   }
 
   # Resolve allowed signature algorithms to local key identities; RSA signatures share the same key.
-  $host_key_dir = '/etc/ssh/host_keys'
-  $rsa_host_key = { 'path' => "${host_key_dir}/ssh_host_rsa_key", 'type' => 'rsa', 'bits' => 3072 }
+  $host_key_dir = "/etc/${service_name}/host_keys"
+  $rsa_host_key = { 'path' => "${host_key_dir}/${service_name}_host_${rsa}_key", 'type' => $rsa, 'bits' => 3072 }
   $host_key_mapping = {
-    'ecdsa-sha2-nistp256' => { 'path' => "${host_key_dir}/ssh_host_ecdsa_nistp256_key", 'type' => 'ecdsa', 'bits' => 256 },
-    'ecdsa-sha2-nistp384' => { 'path' => "${host_key_dir}/ssh_host_ecdsa_nistp384_key", 'type' => 'ecdsa', 'bits' => 384 },
-    'ecdsa-sha2-nistp521' => { 'path' => "${host_key_dir}/ssh_host_ecdsa_nistp521_key", 'type' => 'ecdsa', 'bits' => 521 },
-    'ssh-ed25519'        => { 'path' => "${host_key_dir}/ssh_host_ed25519_key", 'type' => 'ed25519', 'bits' => 0 },
+    'ecdsa-sha2-nistp256' => { 'path' => "${host_key_dir}/${service_name}_host_${ecdsa}_nistp256_key", 'type' => $ecdsa, 'bits' => 256 },
+    'ecdsa-sha2-nistp384' => { 'path' => "${host_key_dir}/${service_name}_host_${ecdsa}_nistp384_key", 'type' => $ecdsa, 'bits' => 384 },
+    'ecdsa-sha2-nistp521' => { 'path' => "${host_key_dir}/${service_name}_host_${ecdsa}_nistp521_key", 'type' => $ecdsa, 'bits' => 521 },
+    'ssh-ed25519'        => { 'path' => "${host_key_dir}/${service_name}_host_${ed25519}_key", 'type' => $ed25519, 'bits' => 0 },
     'rsa-sha2-256'       => $rsa_host_key,
     'rsa-sha2-512'       => $rsa_host_key,
     'ssh-rsa'            => $rsa_host_key,
@@ -134,7 +143,7 @@ class ssh (
   $check_users_str_shell = stdlib::shell_escape($check_users_str)
 
   # Check if SSH used socket
-  $systemd_enable = defined(Package['systemd'])
+  $systemd_enable = defined(Package[$systemd_package])
   if ($systemd_enable) {
     # Get OS name
     case $facts['os']['name'] {
@@ -185,7 +194,7 @@ class ssh (
     'ensure'          => 'installed',
     'install_options' => ['--no-install-recommends', '--no-install-suggests'],
   })
-  $host_key_required_packages = concat($host_key_packages, ['openssh-server'])
+  $host_key_required_packages = concat($host_key_packages, [$openssh_server_package])
 
   # Restrict access to host identities without purging existing or unselected keys.
   file { $host_key_dir:
@@ -205,7 +214,7 @@ class ssh (
   }
 
   # Create SSHD directory config
-  file { '/etc/ssh/sshd_config.d':
+  file { "/etc/${service_name}/${sshd_config}.d":
     ensure  => directory,
     owner   => 'root',
     group   => 'root',
@@ -213,7 +222,7 @@ class ssh (
     force   => true,
     purge   => true,
     recurse => true,
-    require => Package['openssh-server'],
+    require => Package[$openssh_server_package],
   }
 
   # Banner
@@ -226,34 +235,34 @@ class ssh (
   }
 
   # Create SSHD custom config
-  file { '/etc/ssh/sshd_config.d/99-custom.conf':
+  file { "/etc/${service_name}/${sshd_config}.d/99-custom.conf":
     ensure  => file,
     mode    => '0600',
     owner   => 'root',
     group   => 'root',
     content => template('ssh/custom.conf'),
     require => [
-      File['/etc/ssh/sshd_config.d'],
+      File["/etc/${service_name}/${sshd_config}.d"],
       Ssh::Host_key[$host_key_paths],
     ],
   }
 
   # Replace distribution or local settings only after the managed drop-in is available.
-  file { '/etc/ssh/sshd_config':
+  file { "/etc/${service_name}/${sshd_config}":
     ensure  => file,
     owner   => 'root',
     group   => 'root',
     mode    => '0600',
-    content => "# Managed by puppet\nInclude /etc/ssh/sshd_config.d/*.conf\n",
+    content => "# Managed by puppet\nInclude /etc/${service_name}/${sshd_config}.d/*.conf\n",
     replace => true,
-    require => File['/etc/ssh/sshd_config.d/99-custom.conf'],
+    require => File["/etc/${service_name}/${sshd_config}.d/99-custom.conf"],
   }
 
   # Subscribe to the same configuration files for socket and service activation.
   $service_configuration_files = [
-    '/etc/ssh/sshd_config',
-    '/etc/ssh/sshd_config.d',
-    '/etc/ssh/sshd_config.d/99-custom.conf',
+    "/etc/${service_name}/${sshd_config}",
+    "/etc/${service_name}/${sshd_config}.d",
+    "/etc/${service_name}/${sshd_config}.d/99-custom.conf",
   ]
   $service_configuration_require = concat(File[$service_configuration_files], Ssh::Host_key[$host_key_paths])
 
@@ -278,50 +287,50 @@ class ssh (
     }
 
     # Create drop in for SSH socket
-    basic_settings::systemd::drop_in { 'ssh_socket_settings':
-      target_unit => 'ssh.socket',
+    basic_settings::systemd::drop_in { "${service_name}_socket_settings":
+      target_unit => "${service_name}.socket",
       socket      => $systemd_socket_settings,
-      require     => Package['openssh-server'],
+      require     => Package[$openssh_server_package],
     }
 
     # Disable SSH server service
-    service { 'ssh.service':
+    service { "${service_name}.service":
       ensure    => undef,
       enable    => false,
-      require   => File['/etc/ssh/sshd_config.d/99-custom.conf'],
+      require   => File["/etc/${service_name}/${sshd_config}.d/99-custom.conf"],
       subscribe => $service_configuration_require,
     }
 
     # Ensure that ssh is always running
-    service { 'ssh.socket':
+    service { "${service_name}.socket":
       ensure  => running,
       enable  => true,
       require => [
-        Package['openssh-server'],
-        File['/etc/ssh/sshd_config'],
+        Package[$openssh_server_package],
+        File["/etc/${service_name}/${sshd_config}"],
       ],
     }
 
     # Set service name
-    $service = 'ssh.socket'
+    $service = "${service_name}.socket"
   } else {
     # Ensure that ssh is always running
-    service { 'ssh':
+    service { $service_name:
       ensure    => running,
       enable    => true,
-      require   => File['/etc/ssh/sshd_config.d/99-custom.conf'],
+      require   => File["/etc/${service_name}/${sshd_config}.d/99-custom.conf"],
       subscribe => $service_configuration_require,
     }
 
     # Set service name
-    $service = 'ssh.service'
+    $service = "${service_name}.service"
   }
 
   # Create service check
   if (defined(Class['basic_settings::monitoring']) and $basic_settings::monitoring::package != 'none') {
     # Install the check tools, including systemd only for the selected inspection path.
     $monitoring_packages = concat(['mawk', 'procps', 'sed'], $systemd_enable ? {
-      true    => ['systemd'],
+      true    => [$systemd_package],
       default => [],
     })
     stdlib::ensure_packages($monitoring_packages, {
@@ -331,7 +340,7 @@ class ssh (
     $monitoring_required_packages = concat($monitoring_packages, $host_key_packages)
 
     # Register the check after its runtime packages.
-    basic_settings::monitoring::custom { 'ssh':
+    basic_settings::monitoring::custom { $service_name:
       check    => template('ssh/check_ssh'),
       friendly => 'SSH',
       timeout  => 60,
@@ -341,16 +350,16 @@ class ssh (
 
   # Setup audit rules
   if (defined(Package['auditd'])) {
-    basic_settings::security::audit { 'ssh':
+    basic_settings::security::audit { $service_name:
       rules                    => [
-        '-a always,exit -F arch=b32 -F path=/etc/ssh/sshd_config -F perm=r -F auid!=unset -F key=sshd',
-        '-a always,exit -F arch=b64 -F path=/etc/ssh/sshd_config -F perm=r -F auid!=unset -F key=sshd',
-        '-a always,exit -F arch=b32 -F dir=/etc/ssh/sshd_config.d -F perm=r -F auid!=unset -F key=sshd',
-        '-a always,exit -F arch=b64 -F dir=/etc/ssh/sshd_config.d -F perm=r -F auid!=unset -F key=sshd',
-        '-a always,exit -F arch=b32 -F path=/etc/ssh/sshd_config -F perm=wa -F key=sshd',
-        '-a always,exit -F arch=b64 -F path=/etc/ssh/sshd_config -F perm=wa -F key=sshd',
-        '-a always,exit -F arch=b32 -F dir=/etc/ssh/sshd_config.d -F perm=wa -F key=sshd',
-        '-a always,exit -F arch=b64 -F dir=/etc/ssh/sshd_config.d -F perm=wa -F key=sshd',
+        "-a always,exit -F arch=b32 -F path=/etc/${service_name}/${sshd_config} -F perm=r -F auid!=unset -F key=sshd",
+        "-a always,exit -F arch=b64 -F path=/etc/${service_name}/${sshd_config} -F perm=r -F auid!=unset -F key=sshd",
+        "-a always,exit -F arch=b32 -F dir=/etc/${service_name}/${sshd_config}.d -F perm=r -F auid!=unset -F key=sshd",
+        "-a always,exit -F arch=b64 -F dir=/etc/${service_name}/${sshd_config}.d -F perm=r -F auid!=unset -F key=sshd",
+        "-a always,exit -F arch=b32 -F path=/etc/${service_name}/${sshd_config} -F perm=wa -F key=sshd",
+        "-a always,exit -F arch=b64 -F path=/etc/${service_name}/${sshd_config} -F perm=wa -F key=sshd",
+        "-a always,exit -F arch=b32 -F dir=/etc/${service_name}/${sshd_config}.d -F perm=wa -F key=sshd",
+        "-a always,exit -F arch=b64 -F dir=/etc/${service_name}/${sshd_config}.d -F perm=wa -F key=sshd",
       ],
       rule_suspicious_packages => ['/usr/bin/ssh'],
     }

@@ -19,13 +19,16 @@ define basic_settings::login::sudo (
   String  $rule,
   Integer $order = 25,
 ) {
+  # Reuse the package titles in installation and dependency declarations.
+  $package = 'sudo'
+
   # Check if login class is not defined
   if (!defined(Class['basic_settings::login'])) {
     # Set values
     $prefix = $basic_settings::login::sudoers_prefix
 
     # Install sudo package
-    package { 'sudo':
+    package { $package:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
@@ -41,6 +44,6 @@ define basic_settings::login::sudo (
     owner   => 'root',
     group   => 'root',
     content => "# Managed by puppet\n${rule}\n",
-    require => Package['sudo'],
+    require => Package[$package],
   }
 }

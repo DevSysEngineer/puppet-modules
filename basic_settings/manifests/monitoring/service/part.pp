@@ -53,8 +53,11 @@ define basic_settings::monitoring::service::part (
   Boolean                   $parent_force   = false,
   Integer[1]                $timeout        = 10,
 ) {
+  # Use the same target in the related settings.
+  $openitcockpit = 'openitcockpit'
+
   case $package {
-    'openitcockpit': {
+    $openitcockpit: {
       # Create fragment for plugin
       if ($ensure == present) {
         # Build some values
@@ -97,7 +100,7 @@ define basic_settings::monitoring::service::part (
 
         # Add fragment
         concat::fragment { "monitoring_service_part_${name}":
-          target  => '/etc/openitcockpit-agent/customchecks.ini',
+          target  => "/etc/${openitcockpit}-agent/customchecks.ini",
           content => "\n[${script_name}] # ${friendly_correct}\ncommand = ${script_path} ${script_active_window}${script_active_days}${script_log_window}${name}.service\ninterval = 300\ntimeout = ${timeout}\nenabled = true\n", # lint:ignore:140chars
           order   => '10',
         }

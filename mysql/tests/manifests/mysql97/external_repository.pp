@@ -7,21 +7,24 @@ class { 'mysql':
   root_authentication      => 'auth_socket',
 }
 
+# Share the names used by related resources and their dependencies.
+$app_name = 'app'
+
 # Include all public defined types while root uses the explicit socket policy.
-mysql::database { 'app':
+mysql::database { $app_name:
   ensure => present,
 }
 
 # Exercise ordinary password users alongside the socket-authenticated root account.
-mysql::user { 'app':
+mysql::user { $app_name:
   ensure   => present,
-  username => 'app',
+  username => $app_name,
   password => Sensitive($facts['compile_test_password']),
 }
 
 # Use modern privilege comparison with an externally managed package source.
-mysql::grant { 'app':
+mysql::grant { $app_name:
   ensure   => present,
-  username => 'app',
-  database => 'app',
+  username => $app_name,
+  database => $app_name,
 }

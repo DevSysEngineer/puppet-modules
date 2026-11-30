@@ -103,13 +103,16 @@ define vnstat::ethernet (
             $fail_text = undef
           }
 
+          # Share the names used by related resources and their dependencies.
+          $etc_vnstat_monitoring_conf_path = '/etc/vnstat-monitoring.conf'
+
           # Create monitoring configuration from the default template and optional fragments.
           if ($fail_text == undef) {
             concat::fragment { "vnstat_monitoring_ethernet_${name}":
-              target  => '/etc/vnstat-monitoring.conf',
+              target  => $etc_vnstat_monitoring_conf_path,
               content => template('vnstat/monitoring.conf'),
               order   => $order,
-              require => Concat['/etc/vnstat-monitoring.conf'],
+              require => Concat[$etc_vnstat_monitoring_conf_path],
             }
           } else {
             fail($fail_text)

@@ -35,7 +35,7 @@ LC_ALL=C
 TZ=UTC
 export LC_ALL TZ
 umask 077
-NGINX_CONFIG=<%= @nginx_config_shell %>
+NGINX_CONFIG=<%= @config_shell %>
 CONFIG_FILE=${CONFIG_FILE:-''}
 SERVER_NAME=${SERVER_NAME:-''}
 DETAIL_LIMIT=${DETAIL_LIMIT:-6000}

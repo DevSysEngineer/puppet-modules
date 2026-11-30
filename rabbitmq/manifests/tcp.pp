@@ -1,7 +1,7 @@
 # @summary Manages RabbitMQ AMQP listeners and TLS.
 #
 # This class requires `rabbitmq` and writes `/etc/rabbitmq/conf.d/tcp.conf`.
-# When all certificate paths are provided, TLS is enabled and plain TCP follows `tcp_enable`; otherwise TLS is disabled
+# When all certificate paths are provided, TLS is enabled and plain TCP follows `enabled`; otherwise TLS is disabled
 # and plain TCP is forced on so the broker remains reachable. The TLS options also apply to the MQTT listener managed
 # by `rabbitmq::mqtt`.
 #
@@ -10,8 +10,15 @@
 #     ssl_ca_certificate  => '/etc/rabbitmq/ssl/ca.pem',
 #     ssl_certificate     => '/etc/rabbitmq/ssl/cert.pem',
 #     ssl_certificate_key => '/etc/rabbitmq/ssl/key.pem',
-#     tcp_enable          => false,
+#     enabled             => false,
 #   }
+#
+# @param enabled
+#   Enables the plain TCP listener when TLS is available. Plain TCP is forced on when TLS certificate inputs are
+#   incomplete.
+#
+# @param port
+#   Plain AMQP listener port.
 #
 # @param ssl_ca_certificate
 #   Optional CA certificate path for TLS listeners.
@@ -31,15 +38,10 @@
 # @param ssl_protocols
 #   TLS protocol list rendered into RabbitMQ configuration.
 #
-# @param tcp_enable
-#   Enables the plain TCP listener when TLS is available. Plain TCP is forced on when TLS certificate inputs are
-#   incomplete.
-#
-# @param tcp_port
-#   Plain AMQP listener port.
-#
 # @api public
 class rabbitmq::tcp (
+  Boolean          $enabled             = false,
+  Integer          $port                = 5672,
   Optional[String] $ssl_ca_certificate  = undef,
   Optional[String] $ssl_certificate     = undef,
   Optional[String] $ssl_certificate_key = undef,
@@ -59,33 +61,34 @@ class rabbitmq::tcp (
   ],
   Integer          $ssl_port            = 5671,
   Array            $ssl_protocols       = ['tlsv1.3', 'tlsv1.2'],
-  Boolean          $tcp_enable          = false,
-  Integer          $tcp_port            = 5672,
 ) {
+  # Share the names used by related resources and their dependencies.
+  $rabbitmq = 'rabbitmq'
+
   # Require the RabbitMQ parent before configuring AMQP listeners and TLS.
   if (defined(Class['rabbitmq'])) {
     # Check if all cert variables are given
     if ($ssl_ca_certificate != undef and $ssl_certificate != undef and $ssl_certificate_key != undef) {
       # Enable TLS and honor the TCP toggle when a complete certificate set is supplied.
       $tls_allow = true
-      $tcp_enable_correct = $tcp_enable
+      $listener_enabled = $enabled
     } else {
       # Keep plaintext TCP available when no complete TLS certificate set is supplied.
       $tls_allow = false
-      $tcp_enable_correct = true
+      $listener_enabled = true
     }
 
     # Manage the AMQP listeners and the TLS options shared with MQTT.
-    file { '/etc/rabbitmq/conf.d/tcp.conf':
+    file { "/etc/${rabbitmq}/conf.d/tcp.conf":
       ensure  => file,
       content => template('rabbitmq/tcp.conf'),
-      owner   => 'rabbitmq',
-      group   => 'rabbitmq',
+      owner   => $rabbitmq,
+      group   => $rabbitmq,
       mode    => '0600',
-      notify  => Service['rabbitmq-server'],
-      require => File['rabbitmq_config_dir'],
+      notify  => Service["${rabbitmq}-server"],
+      require => File["${rabbitmq}_config_dir"],
     }
   } else {
-    fail('The rabbitmq class must be included before using the rabbitmq::tcp class type.')
+    fail("The ${rabbitmq} class must be included before using the rabbitmq::tcp class type.")
   }
 }

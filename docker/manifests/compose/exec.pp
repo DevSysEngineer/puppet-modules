@@ -81,13 +81,16 @@ define docker::compose::exec (
   # Validate the exclusive container selection and environment keys before forming Docker options.
   $selection_valid = (($service != undef and $container_name == undef) or ($service == undef and $container_name != undef))
   if (defined(Class['docker']) and $selection_valid and $environment.keys.all |$key| { $key =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/ }) {
+    # Invoke the same container lookup helper that the exec requires.
+    $container_lookup_helper = '/usr/local/lib/puppet/docker-compose-container'
+
     # Use Compose labels for ordinary services and the exact Docker name for application-managed siblings.
     if ($container_name == undef) {
       # Share service discovery with scheduled backups, excluding temporary compose run containers.
       $compose_name_shell = stdlib::shell_escape($compose_name)
       $service_shell = stdlib::shell_escape($service)
       $container_lookup_command = join([
-        'container_id=$(/usr/local/lib/puppet/docker-compose-container',
+        "container_id=\$(${container_lookup_helper}",
         "${compose_name_shell} ${service_shell}) || exit 1",
       ], ' ')
     } else {
@@ -124,7 +127,7 @@ define docker::compose::exec (
       # An omitted identity leaves Docker's default intact.
       $user_arg_shell = ''
     }
-    $docker_exec_command = join(concat(['/usr/bin/docker exec', $user_arg_shell], $environment_args_shell), ' ')
+    $container_command = join(concat(['/usr/bin/docker exec', $user_arg_shell], $environment_args_shell), ' ')
 
     # Feed a host file only to the mutation; guards must remain independent of bootstrap stdin.
     if ($stdin_file != undef) {
@@ -151,7 +154,7 @@ define docker::compose::exec (
       }
       $onlyif_command = Sensitive.new(join([
         $container_lookup_command,
-        join(concat([$docker_exec_command, '"$container_id"'], $onlyif_args_shell, ['< /dev/null']), ' '),
+        join(concat([$container_command, '"$container_id"'], $onlyif_args_shell, ['< /dev/null']), ' '),
       ], "\n"))
     } else {
       # An omitted prerequisite guard adds no Docker call or execution restriction.
@@ -171,7 +174,7 @@ define docker::compose::exec (
       }
       $unless_command = Sensitive.new(join([
         $container_lookup_command,
-        join(concat([$docker_exec_command, '"$container_id"'], $unless_args_shell, ['< /dev/null']), ' '),
+        join(concat([$container_command, '"$container_id"'], $unless_args_shell, ['< /dev/null']), ' '),
       ], "\n"))
     } else {
       # An omitted application guard adds no Docker call; creates stays a local Puppet check.
@@ -182,7 +185,7 @@ define docker::compose::exec (
     exec { $name:
       command     => Sensitive.new(join([
         $container_lookup_command,
-        join(concat([$docker_exec_command, $interactive_arg, '"$container_id"'], $command_args_shell, [$stdin_redirect]), ' '),
+        join(concat([$container_command, $interactive_arg, '"$container_id"'], $command_args_shell, [$stdin_redirect]), ' '),
       ], "\n")),
       creates     => $creates,
       logoutput   => false,
@@ -191,7 +194,7 @@ define docker::compose::exec (
       refreshonly => $refreshonly,
       require     => [
         Docker::Compose[$compose_name],
-        File['/usr/local/lib/puppet/docker-compose-container'],
+        File[$container_lookup_helper],
       ],
       timeout     => $timeout,
       unless      => $unless_command,

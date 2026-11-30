@@ -102,15 +102,26 @@ class basic_settings::login (
     ensure => purged,
   }
 
+  # Share the names used by related resources and their dependencies.
+  $libpam_runtime_package = 'libpam-runtime'
+  $package_name = 'login'
+  $pam_auth_update_exec = 'login_pam_auth_update'
+  $nscd_name = 'nscd'
+  $polkitd_package = 'polkitd'
+  $session_migration_package = 'session-migration'
+  $sudo_package = 'sudo'
+  $systemd_daemon_reload_exec = 'systemd_daemon_reload'
+  $systemd_name = 'systemd'
+
   # Install packages
-  package { ['login', 'screen', 'libpam-modules', 'nscd']:
+  package { [$package_name, 'screen', 'libpam-modules', $nscd_name]:
     ensure          => installed,
     install_options => ['--no-install-recommends', '--no-install-suggests'],
   }
 
   # Install the shared packages required for login configuration and service management.
   stdlib::ensure_packages(
-    ['libpam-runtime', 'systemd', 'sudo'],
+    [$libpam_runtime_package, $systemd_name, $sudo_package],
     {
       'ensure'          => 'installed',
       'install_options' => ['--no-install-recommends', '--no-install-suggests'],
@@ -173,13 +184,13 @@ class basic_settings::login (
   # Keep polkit installed only when local authorization services are requested.
   if ($polkitd_enable) {
     # Install polkitd package
-    package { 'polkitd':
+    package { $polkitd_package:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
   } else {
     # Remove polkitd package
-    package { 'polkitd':
+    package { $polkitd_package:
       ensure => purged,
     }
   }
@@ -187,22 +198,22 @@ class basic_settings::login (
   # Keep session migration tools only when the selected login environment needs them.
   if ($session_migration_enable) {
     # Install session-migration package
-    package { 'session-migration':
+    package { $session_migration_package:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
   } else {
     # Remove session-migration package
-    package { 'session-migration':
+    package { $session_migration_package:
       ensure => purged,
     }
   }
 
   # Ensure that nscd is always running
-  service { 'nscd':
+  service { $nscd_name:
     ensure  => running,
     enable  => true,
-    require => Package['nscd'],
+    require => Package[$nscd_name],
   }
 
   # Create script dir
@@ -227,10 +238,10 @@ class basic_settings::login (
   }
 
   # Run command when PAM file is changed
-  exec { 'login_pam_auth_update':
+  exec { $pam_auth_update_exec:
     command     => '/usr/sbin/pam-auth-update --package',
     refreshonly => true,
-    require     => Package['libpam-runtime', 'systemd'],
+    require     => Package[$libpam_runtime_package, $systemd_name],
   }
 
   # Setup pam common-session file
@@ -240,7 +251,7 @@ class basic_settings::login (
     owner   => 'root',
     group   => 'root',
     content => template('basic_settings/login/pam/custom'),
-    notify  => Exec['login_pam_auth_update'],
+    notify  => Exec[$pam_auth_update_exec],
   }
 
   # Setup su pam config file
@@ -260,7 +271,7 @@ class basic_settings::login (
     group   => 'root',
     mode    => '0644',
     content => "${sudoers_banner_text}\n\n",
-    require => Package['sudo'],
+    require => Package[$sudo_package],
   }
 
   # Setup sudoers config file
@@ -283,7 +294,7 @@ class basic_settings::login (
       purge   => true,
       recurse => true,
       force   => true,
-      require => Package['sudo'],
+      require => Package[$sudo_package],
     }
     $sudoers_prefix = ''
   } else {
@@ -293,38 +304,42 @@ class basic_settings::login (
 
   # Check if OS is Ubuntu
   if ($facts['os']['name'] == 'Ubuntu') {
+    # Share the names used by related resources and their dependencies.
+    $motd_news = 'motd-news'
+    $update_motd_name = 'update-motd'
+
     # Install packages
-    package { 'update-motd':
+    package { $update_motd_name:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
 
     # Disable motd news
-    file { '/etc/default/motd-news':
+    file { "/etc/default/${motd_news}":
       ensure  => file,
       owner   => 'root',
       group   => 'root',
       mode    => '0600',
       content => "ENABLED=0\n",
-      require => Package['update-motd'],
+      require => Package[$update_motd_name],
     }
 
     # Ensure that motd-news is stopped
-    service { 'motd-news.timer':
+    service { "${motd_news}.timer":
       ensure    => stopped,
       enable    => false,
-      require   => File['/etc/default/motd-news'],
-      subscribe => File['/etc/default/motd-news'],
+      require   => File["/etc/default/${motd_news}"],
+      subscribe => File["/etc/default/${motd_news}"],
     }
 
     # Set welcome header
-    file { '/etc/update-motd.d/00-header':
+    file { "/etc/${update_motd_name}.d/00-header":
       ensure  => file,
       mode    => '0755',
       owner   => 'root',
       group   => 'root',
       content => template('basic_settings/login/motd/header'),
-      notify  => Package['update-motd'],
+      notify  => Package[$update_motd_name],
     }
   }
 
@@ -350,7 +365,7 @@ class basic_settings::login (
   }
 
   # Create profile trigger
-  file { '/etc/profile.d/99-login-notify.sh':
+  file { "/etc/profile.d/99-${package_name}-notify.sh":
     ensure  => file,
     content => template('basic_settings/login/login-notify.sh'),
     owner   => 'root',
@@ -370,11 +385,11 @@ class basic_settings::login (
           group   => 'root',
           mode    => '0440',
           content => "# Managed by puppet\nUser_Alias R7 = ${vulnerabilities_user}\nCmnd_Alias R7_BASH_CMD = /bin/bash, /bin/bash -c *\nR7 ALL=(ALL) ALL, NOMAIL: R7_BASH_CMD\n", # lint:ignore:140chars
-          require => Package['sudo'],
+          require => Package[$sudo_package],
         }
 
         # Setup audit rules
-        basic_settings::security::audit { 'login_vulnerabilities':
+        basic_settings::security::audit { "${package_name}_vulnerabilities":
           rules => [
             "-a never,exit -F arch=b32 -S connect -F exe=/bin/bash -F auid=${vulnerabilities_user}",
             "-a never,exit -F arch=b64 -S connect -F exe=/bin/bash -F auid=${vulnerabilities_user}",
@@ -392,17 +407,17 @@ class basic_settings::login (
 
   # Setup audit rules
   if (defined(Package['auditd'])) {
-    basic_settings::security::audit { 'login':
+    basic_settings::security::audit { $package_name:
       rules                    => [
         '# Login',
-        '-a always,exit -F arch=b32 -F path=/etc/login.defs -F perm=wa -F key=login',
-        '-a always,exit -F arch=b64 -F path=/etc/login.defs -F perm=wa -F key=login',
-        '-a always,exit -F arch=b32 -F path=/var/log/faillog -F perm=wa -F key=login',
-        '-a always,exit -F arch=b64 -F path=/var/log/faillog -F perm=wa -F key=login',
-        '-a always,exit -F arch=b32 -F path=/var/log/lastlog -F perm=wa -F key=login',
-        '-a always,exit -F arch=b64 -F path=/var/log/lastlog -F perm=wa -F key=login',
-        '-a always,exit -F arch=b32 -F path=/var/log/auth.log -F perm=wa -F key=login',
-        '-a always,exit -F arch=b64 -F path=/var/log/auth.log -F perm=wa -F key=login',
+        "-a always,exit -F arch=b32 -F path=/etc/${package_name}.defs -F perm=wa -F key=${package_name}",
+        "-a always,exit -F arch=b64 -F path=/etc/${package_name}.defs -F perm=wa -F key=${package_name}",
+        "-a always,exit -F arch=b32 -F path=/var/log/faillog -F perm=wa -F key=${package_name}",
+        "-a always,exit -F arch=b64 -F path=/var/log/faillog -F perm=wa -F key=${package_name}",
+        "-a always,exit -F arch=b32 -F path=/var/log/lastlog -F perm=wa -F key=${package_name}",
+        "-a always,exit -F arch=b64 -F path=/var/log/lastlog -F perm=wa -F key=${package_name}",
+        "-a always,exit -F arch=b32 -F path=/var/log/auth.log -F perm=wa -F key=${package_name}",
+        "-a always,exit -F arch=b64 -F path=/var/log/auth.log -F perm=wa -F key=${package_name}",
         '# User configuration',
         '-a always,exit -F arch=b32 -F path=/etc/security/limits.conf -F perm=wa  -F key=limits',
         '-a always,exit -F arch=b64 -F path=/etc/security/limits.conf -F perm=wa  -F key=limits',
@@ -434,16 +449,16 @@ class basic_settings::login (
     ensure   => stopped,
     enable   => false,
     provider => systemd,
-    require  => Package['systemd'],
+    require  => Package[$systemd_name],
   }
 
   # Use the shared reload for unit changes without containing it in this class.
   include basic_settings::systemd::reload
 
   # Retire the drop-in that guarded the old wildcard instance.
-  file { '/etc/systemd/system/getty@.service.d/getty_settings.conf':
+  file { "/etc/${systemd_name}/system/getty@.service.d/getty_settings.conf":
     ensure => absent,
-    notify => Exec['systemd_daemon_reload'],
+    notify => Exec[$systemd_daemon_reload_exec],
   }
 
   # Require successful agent discovery; an empty list is valid, a missing or failed fact is not.
@@ -462,7 +477,7 @@ class basic_settings::login (
     service { $managed_gettys:
       ensure   => $console_getty_state,
       provider => systemd,
-      require  => Exec['systemd_daemon_reload'],
+      require  => Exec[$systemd_daemon_reload_exec],
     }
   } else {
     fail("Agent console_gettys discovery failed or is missing: ${console_getty_units}")

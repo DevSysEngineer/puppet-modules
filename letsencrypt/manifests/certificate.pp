@@ -26,18 +26,23 @@ define letsencrypt::certificate (
 ) {
   # Require the Certbot parent before resolving plugin dependencies and issuing certificates.
   if (defined(Class['letsencrypt'])) {
+    # Share the names used by related resources and their dependencies.
+    $certbot_package = 'certbot'
+    $grep_package = 'grep'
+    $certificate = 'letsencrypt_certificate'
+
     # Try to get require
     case $plugin {
       'nginx': {
         # Require the Nginx authenticator alongside Certbot and its shell helper.
-        $certificate_require = [
-          Package['certbot', 'grep', 'python3-certbot-nginx'],
+        $prerequisites = [
+          Package[$certbot_package, $grep_package, 'python3-certbot-nginx'],
         ]
       }
       default: {
         # Require Certbot and its shell helper without an Nginx authenticator.
-        $certificate_require = [
-          Package['certbot', 'grep'],
+        $prerequisites = [
+          Package[$certbot_package, $grep_package],
         ]
       }
     }
@@ -66,21 +71,21 @@ define letsencrypt::certificate (
         $domain_find_shell = stdlib::shell_escape("Domains: ${domain_list_find}")
 
         # Check if fullchain.pem and privkey.pem exists
-        exec { "letsencrypt_certificate_${name}":
+        exec { "${certificate}_${name}":
           command => "${cerbot_bin_shell} run --${plugin_shell} -n --cert-name ${name_shell} ${domain_args_shell}",
           unless  => "${cerbot_bin_shell} certificates -n --cert-name ${name_shell} | /usr/bin/grep ${domain_find_shell}",
-          require => $certificate_require,
+          require => $prerequisites,
         }
       }
       'absent': {
         # Escape the certificate name grep pattern before checking certbot output.
-        $certificate_name_find_shell = stdlib::shell_escape("Certificate Name: ${name}")
+        $name_find_shell = stdlib::shell_escape("Certificate Name: ${name}")
 
         # Delete fullchain.pem and privkey.pem
-        exec { "letsencrypt_certificate_${name}":
+        exec { "${certificate}_${name}":
           command => "${cerbot_bin_shell} delete --${plugin_shell} --cert-name ${name_shell}",
-          onlyif  => "${cerbot_bin_shell} certificates -n --cert-name ${name_shell} | /usr/bin/grep ${certificate_name_find_shell}",
-          require => $certificate_require,
+          onlyif  => "${cerbot_bin_shell} certificates -n --cert-name ${name_shell} | /usr/bin/grep ${name_find_shell}",
+          require => $prerequisites,
         }
       }
       default: {

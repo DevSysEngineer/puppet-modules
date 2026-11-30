@@ -243,7 +243,7 @@ Schakel Multipath TCP uit met `kernel_mptcp_enable => false` in je bestaande `ba
 
 Uitgeschakelde of niet-ondersteunde repositoryopties laten bestaande configuratie niet ongemoeid: zij verwijderen hun bronbestanden en, afhankelijk van de helper, sleutels of pakketten. Vooral `mongodb_enable => false` en `nodejs_enable => false` verwijderen ook de beheerde server- respectievelijk runtimepackage. Controleer vóór invoering de betreffende publieke `*_enable`-parameter in de [serverbasis](basic_settings/manifests/init.pp). Bewaar onafhankelijke APT-bronnen onder andere bestandsnamen.
 
-Op agentnodes beheert `basic_settings` standaard het volledige `puppet.conf` vanuit het [agenttemplate](basic_settings/templates/puppet/agent.conf), met `[main] certname` en `server_list`, en `[agent] environment`. `certname` volgt `server_fdqn` (standaard de FQDN uit Facter) en moet overeenkomen met het bestaande agentcertificaat. De defaults voor de serverlijst en environment zijn `puppet` en `production`; alle namen uit `puppetserver_names` komen in dezelfde volgorde kommagescheiden in `server_list`, inclusief eventuele poorten, bijvoorbeeld `server_list = puppet01.example.org:8141,puppet02.example.org`. De array wordt zonder blokhaken geschreven, volgens de [OpenVox-configuratiesyntax](https://docs.openvoxproject.org/openvox/9.x/config_file_main.html#lists-of-words). Stel vóór uitrol de bereikbare server en de gewenste environment in: actief beheer vervangt de volledige bestandsinhoud; overige handmatige instellingen en secties verdwijnen. Met `puppet_conf_enable => false` blijft het hele bestand inclusief metadata ongemoeid, ook na eerder actief beheer. Met `puppetserver_enable => true` blijft dit agentconfiguratiebeheer altijd uit. De schakelaar verandert het bestaande servicebeheer niet. Zie de [Puppet Strings](basic_settings/manifests/puppet.pp) voor het contract bij zelfstandig gebruik.
+Op agentnodes beheert `basic_settings` standaard het volledige `puppet.conf` vanuit het [agenttemplate](basic_settings/templates/puppet/agent.conf), met `[main] certname` en `server_list`, en `[agent] environment`. `certname` volgt `server_fdqn` (standaard de FQDN uit Facter) en moet overeenkomen met het bestaande agentcertificaat. De defaults voor de serverlijst en environment zijn `puppet` en `production`; alle namen uit `puppetserver_names` komen in dezelfde volgorde kommagescheiden in `server_list`, inclusief eventuele poorten, bijvoorbeeld `server_list = puppet01.example.org:8141,puppet02.example.org`. De array wordt zonder blokhaken geschreven, volgens de [OpenVox-configuratiesyntax](https://docs.openvoxproject.org/openvox/9.x/config_file_main.html#lists-of-words). Stel vóór uitrol de bereikbare server en de gewenste environment in: actief beheer vervangt de volledige bestandsinhoud; overige handmatige instellingen en secties verdwijnen. Met `puppet_conf_enable => false` blijft het hele bestand inclusief metadata ongemoeid, ook na eerder actief beheer. Met `puppetserver_enable => true` blijft dit agentconfiguratiebeheer altijd uit. De schakelaar verandert het bestaande servicebeheer niet. De zelfstandige class gebruikt hiervoor `conf_enable`. [Puppet Strings](basic_settings/manifests/puppet.pp).
 
 Voor een nieuwe agent moet de eerste serververbinding al werken voordat hij deze catalogus kan ontvangen. OpenVox 9 vereist een expliciete serverlocatie of een ondersteunde alternatieve vindmethode; zie de [upgradehandleiding](https://docs.openvoxproject.org/openvox/latest/upgrade_major.html). Het [OpenVox-voorbeeld](examples/site.pp) toont een expliciete bronkeuze voor major 9 en afzonderlijk het buiten beheer laten van agentconfiguratie. Zonder versieoverride blijft een ingeschakelde Vox Pupuli-bron major 8 gebruiken.
 
@@ -276,7 +276,7 @@ Meer gecombineerde basisconfiguratie staat in [`examples/site.pp`](examples/site
 
 Gebruik `kernel_flavor => 'nvidia'` voor een NVIDIA DGX Spark of ASUS Ascent GX10 met Ubuntu 24.04 (`noble`) op ARM64. De keuze geldt ook wanneer de host vóór de eerste herstart nog een `-generic`-kernel draait. Andere besturingssystemen, Ubuntu-versies en architecturen geven bij deze expliciete keuze een compilatiefout. Controleer op de doelhost `facter os.architecture` en `dpkg --print-architecture`: Facter mag `aarch64` of `arm64` melden, APT gebruikt `arm64`. Beide factwaarden worden ook door de DGX-repositoryhelper geaccepteerd.
 
-De [publieke `kernel_flavor`-parameter](basic_settings/manifests/init.pp) beschrijft de profielen, pakketkeuze en gevolgen; bij los gebruik geldt het [kernelcontract](basic_settings/manifests/kernel.pp). Het NVIDIA-profiel behoudt generieke kernels voor herstel en gebruikt Ubuntu-pakketbronnen. Het [headless Spark-voorbeeld](examples/nvidia_dgx_spark.pp) combineert dit met de afzonderlijke NVIDIA-bronnen, [driver](#nvidia) en Docker. De gewone serverbasis blijft actief; CUDA-applicaties draaien in containers. Het scenario vraagt geen desktop of volledige DGX-platformstack aan.
+De [publieke `kernel_flavor`-parameter](basic_settings/manifests/init.pp) beschrijft de profielen, pakketkeuze en gevolgen; de zelfstandige class gebruikt `flavor` en `version` volgens het [kernelcontract](basic_settings/manifests/kernel.pp). Het NVIDIA-profiel behoudt generieke kernels voor herstel en gebruikt Ubuntu-pakketbronnen. Het [headless Spark-voorbeeld](examples/nvidia_dgx_spark.pp) combineert dit met de afzonderlijke NVIDIA-bronnen, [driver](#nvidia) en Docker. De gewone serverbasis blijft actief; CUDA-applicaties draaien in containers. Het scenario vraagt geen desktop of volledige DGX-platformstack aan.
 
 Het NVIDIA-profiel beheert voor normale GRUB-starts automatisch een aanvullende kerneloptie. Puppet werkt GRUB bij wanneer de configuratie verandert; de optie wordt actief na een herstart. Controleer daarna met `cat /proc/cmdline` of de optie uit het [kernelcontract](basic_settings/manifests/kernel.pp) aanwezig is. Herstelentries krijgen deze extra optie niet.
 
@@ -385,11 +385,11 @@ Geef `.env`-inhoud met geheimen door als `Sensitive(...)` en gebruik voor gedown
 
 Declareer voor `docker::compose::proxy` ook `nginx`; kies alleen HTTP naar de achterliggende applicatie als die geen TLS ondersteunt.
 
-`docker::authentik` verwijdert standaard de eerste beheerder `akadmin`. Maak een eigen beheerder aan zoals in het [Authentik-scenario](examples/docker.pp#L126), of zet `akadmin_remove => false` om het account te behouden.
+`docker::authentik` verwijdert standaard de eerste beheerder `akadmin`. Maak een eigen beheerder aan zoals in het [Authentik-scenario](examples/docker.pp#L136), of zet `akadmin_remove => false` om het account te behouden.
 
 Authentik en Nextcloud nemen zonder eigen relay de SMTP-relay over uit de gedeclareerde `basic_settings`. Controleer de transportbeveiliging: standaard gebruikt Authentik geen TLS en Nextcloud alleen STARTTLS als de relay dat aanbiedt. Verplichte versleuteling vraagt dus een expliciete keuze; zie de SMTP-contracten bij [Authentik](docker/manifests/authentik.pp) en [Nextcloud](docker/manifests/nextcloud.pp).
 
-Bij `ensure => absent` verwijdert Compose de volledige projectmap, inclusief back-ups en lokale bind-mountgegevens, zonder zelf de applicatiecontainers te stoppen. Kopieer benodigde gegevens eerst naar een andere locatie. Ontkoppel de stack van het systemd-target, herlaad systemd en stop de stack terwijl de projectbestanden nog bestaan; stop en deactiveer ook de back-uptimer en -service. Laat vervallen unitbestanden door het centrale mapbeheer opruimen en herlaad systemd daarna opnieuw. Docker named volumes blijven bestaan. Zie het [verwijdervoorbeeld](examples/docker.pp#L49) en het [`ensure`-contract](docker/manifests/compose.pp).
+Bij `ensure => absent` verwijdert Compose de volledige projectmap, inclusief back-ups en lokale bind-mountgegevens, zonder zelf de applicatiecontainers te stoppen. Kopieer benodigde gegevens eerst naar een andere locatie. Ontkoppel de stack van het systemd-target, herlaad systemd en stop de stack terwijl de projectbestanden nog bestaan; stop en deactiveer ook de back-uptimer en -service. Laat vervallen unitbestanden door het centrale mapbeheer opruimen en herlaad systemd daarna opnieuw. Docker named volumes blijven bestaan. Zie het [verwijdervoorbeeld](examples/docker.pp#L56) en het [`ensure`-contract](docker/manifests/compose.pp).
 
 #### Basisvoorbeeld
 
@@ -419,11 +419,11 @@ docker::compose { 'example':
 
 Start de stack na de eerste inrichting met `sudo systemctl start docker-compose-example.service`. Bij het opstarten van de server verzorgt het gekoppelde systemd-target de start. Puppet laat een gestopte stack gestopt; wijzigingen aan het Compose-bestand of `.env` herstarten alleen een al actieve service. Dit geldt ook voor de applicatiewrappers.
 
-Uitgewerkte scenario's staan in `examples/docker.pp`: [Compose met monitoring en initialisatie](examples/docker.pp#L6), [Nginx-proxy](examples/docker.pp#L62), [Authentik met eigen beheerder](examples/docker.pp#L126) en [Twenty met S3-opslag](examples/docker.pp#L190). Zie de Puppet Strings voor de interfaces van [`docker::compose`](docker/manifests/compose.pp), [`docker::compose::proxy`](docker/manifests/compose/proxy.pp) en aanvullende opdrachten via [`docker::compose::exec`](docker/manifests/compose/exec.pp).
+Uitgewerkte scenario's staan in `examples/docker.pp`: [Compose met monitoring en initialisatie](examples/docker.pp#L6), [Nginx-proxy](examples/docker.pp#L68), [Authentik met eigen beheerder](examples/docker.pp#L136) en [Twenty met S3-opslag](examples/docker.pp#L206). Zie de Puppet Strings voor de interfaces van [`docker::compose`](docker/manifests/compose.pp), [`docker::compose::proxy`](docker/manifests/compose/proxy.pp) en aanvullende opdrachten via [`docker::compose::exec`](docker/manifests/compose/exec.pp).
 
 Met `systemd_service` en `systemd_unit` kun je via `docker::compose` en `docker::compose::proxy` de gegenereerde systemd-secties aanpassen. Bijvoorbeeld `systemd_service => { 'TimeoutStartSec' => '3600' }`. De opgegeven directives vervangen hun volledige standaardwaarde; overige instellingen blijven behouden. Behoud de benodigde Compose-commando’s, afhankelijkheden en hardening, en plaats geen geheimen in de publiek leesbare unit. Wijzigingen laden systemd opnieuw; de nieuwe instellingen gelden bij de volgende start. Zie de [Compose Strings](docker/manifests/compose.pp) voor het contract.
 
-Met `proxy_routes` kunnen [`docker::compose::proxy`](docker/manifests/compose/proxy.pp) en [`docker::proxy`](docker/manifests/proxy.pp) meerdere URL-paden naar verschillende poorten sturen. Elke route bevat een `port` en optioneel een `uri` die het gematchte padvoorvoegsel vervangt. Zonder `uri` blijft het verzoekpad behouden; afsluitende slashes bepalen de vervanging volgens [Nginx `proxy_pass`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_pass). Host, protocol, headers, timeouts en TLS-verificatie gelden voor alle routes. `proxy_port` blijft de backend voor `/`; zonder die parameter retourneert de rootlocatie 404. Geef voor een aanwezige proxy minstens één backend op. Het routevoorbeeld staat in de [Compose-proxy Strings](docker/manifests/compose/proxy.pp).
+Met `routes` kunnen [`docker::compose::proxy`](docker/manifests/compose/proxy.pp) en [`docker::proxy`](docker/manifests/proxy.pp) meerdere URL-paden naar verschillende poorten sturen. Elke route bevat een `port` en optioneel een `uri` die het gematchte padvoorvoegsel vervangt. Zonder `uri` blijft het verzoekpad behouden; afsluitende slashes bepalen de vervanging volgens [Nginx `proxy_pass`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_pass). Host, protocol, headers, timeouts en TLS-verificatie gelden voor alle routes. `port` blijft de backend voor `/`; zonder die parameter retourneert de rootlocatie 404. Geef voor een aanwezige proxy minstens één backend op. Het routevoorbeeld staat in de [Compose-proxy Strings](docker/manifests/compose/proxy.pp).
 
 #### vLLM gebruiken
 
@@ -484,7 +484,7 @@ Controleer na herstel schemas, data, rollen, eigenaarschap en extensies voordat 
 
 ##### Installatie en bereikbaarheid
 
-Gebruik het [Nextcloud-scenario](examples/docker.pp#L244) om [`docker::nextcloud`](docker/manifests/nextcloud.pp) achter een HTTPS-proxy op dezelfde host te installeren. Met `server_name` maakt Puppet die proxy; declareer ook `nginx` en lever een geldig certificaat met sleutel. Zonder `server_name` verzorg je de HTTPS-proxy zelf. Voer dezelfde applicatiedomeinnaam in de AIO-interface in en rond de domeinvalidatie en installatie af. De eerste Puppet-run die een voltooide installatie herkent, past de applicatie-instellingen toe.
+Gebruik het [Nextcloud-scenario](examples/docker.pp#L269) om [`docker::nextcloud`](docker/manifests/nextcloud.pp) achter een HTTPS-proxy op dezelfde host te installeren. Met `server_name` maakt Puppet die proxy; declareer ook `nginx` en lever een geldig certificaat met sleutel. Zonder `server_name` verzorg je de HTTPS-proxy zelf. Voer dezelfde applicatiedomeinnaam in de AIO-interface in en rond de domeinvalidatie en installatie af. De eerste Puppet-run die een voltooide installatie herkent, past de applicatie-instellingen toe.
 
 AIO vereist vaste container- en volumenamen: er kan maar één installatie per Docker-daemon draaien, ook met andere resourcetitels of poorten. Deze wrapper gebruikt de lokale rootful daemon; gebruik voor meer installaties [afzonderlijke VM's of Docker-daemons](https://github.com/nextcloud/all-in-one/blob/main/multiple-instances.md). Compose-monitoring ziet alleen de mastercontainer. Regel afzonderlijk toezicht op Nextcloud, de database en AIO-back-ups, en bij Talk ook de bereikbaarheid van de Talk-poort.
 
@@ -518,7 +518,7 @@ De herstart van `signaling` kan actieve gesprekken verstoren. Voer de eerste int
 
 Gebruik [`docker::nextcloud::app`](docker/manifests/nextcloud/app.pp) om een aanvullende app te installeren, haar activatiestatus te beheren en opgegeven appinstellingen bij te houden. De app-id is de resourcenaam. Puppet werkt geïnstalleerde apps niet automatisch bij. Een weggelaten instelling blijft behouden; een weggelaten resource laat de app ongemoeid. Met `disable => true` blijft de app geïnstalleerd en uitgeschakeld. Met `ensure => false` verwijdert OCC de app indien aanwezig; daarbij kan appdata verloren gaan.
 
-Voor OIDC gebruik je de afzonderlijke [`docker::nextcloud::user_oidc`](docker/manifests/nextcloud/user_oidc.pp)-class bij je bestaande AIO-deployment, zoals in het [Nextcloud-voorbeeld](examples/docker.pp#L244). De class installeert `user_oidc` indien nodig en houdt de app standaard globaal actief. Declareer daarnaast niet zelf dezelfde `docker::nextcloud::app`-resource. Richt de provider afzonderlijk in en controleer de werking voordat je login laat doorsturen:
+Voor OIDC gebruik je de afzonderlijke [`docker::nextcloud::user_oidc`](docker/manifests/nextcloud/user_oidc.pp)-class bij je bestaande AIO-deployment, zoals in het [Nextcloud-voorbeeld](examples/docker.pp#L269). De class installeert `user_oidc` indien nodig en houdt de app standaard globaal actief. Declareer daarnaast niet zelf dezelfde `docker::nextcloud::app`-resource. Richt de provider afzonderlijk in en controleer de werking voordat je login laat doorsturen:
 
 ```puppet
 class { 'docker::nextcloud::user_oidc':
@@ -563,13 +563,13 @@ Bij `ensure => absent` verdwijnt de hele projectmap, inclusief deze lokale back-
 
 ##### S3-opslag kiezen en wijzigen
 
-Gebruik het [voorbeeld met twee stores](examples/docker.pp#L244) om S3-opslag aan een geïnstalleerde AIO-deployment toe te voegen. Registratie alleen activeert geen primaire opslag; het voorbeeld laat ook die keuze zien. De gekozen stores moeten bestaan of via Puppet worden aangemaakt. De [S3 Strings](docker/manifests/nextcloud/s3.pp) en [Nextcloud Strings](docker/manifests/nextcloud.pp) beschrijven de configuratie en opslagkeuzes. Een ingestelde keuze weglaten behoudt de opgeslagen selectie.
+Gebruik het [voorbeeld met twee stores](examples/docker.pp#L269) om S3-opslag aan een geïnstalleerde AIO-deployment toe te voegen. Registratie alleen activeert geen primaire opslag; het voorbeeld laat ook die keuze zien. De gekozen stores moeten bestaan of via Puppet worden aangemaakt. De [S3 Strings](docker/manifests/nextcloud/s3.pp) en [Nextcloud Strings](docker/manifests/nextcloud.pp) beschrijven de configuratie en opslagkeuzes. Een ingestelde keuze weglaten behoudt de opgeslagen selectie.
 
 Gebruik per store een eigen bucket waar alleen deze Nextcloud-installatie toegang toe heeft. Het wijzigen van primaire opslag migreert geen bestanden en kan bestaande data ontoegankelijk maken. Regel vooraf de migratie en back-ups van zowel de database als de objectdata; volg de [Nextcloud-handleiding voor primaire objectopslag](https://docs.nextcloud.com/server/stable/admin_manual/configuration_files/primary_storage.html).
 
 Lever het secret als `Sensitive` uit beveiligde configuratie; ook access keys en proxy-URL's kunnen gevoelig zijn. Puppet schermt OCC-uitvoer af, maar beheerders kunnen geheimen in procesargumenten zien. Beperk Docker- en procestoegang en bescherm de Nextcloud-configuratie, logs en profiler. Dit geldt ook voor andere OCC-opdrachten met geheimen.
 
-Schakel met `monitoring_enable => true` in de S3-resource de alleen-lezen controle in, zoals in het [voorbeeld](examples/docker.pp#L244). Daarvoor moet de centrale monitoring actief zijn en moet de host curl met native SigV4-ondertekening leveren. Voor HTTPS is curl 7.88 of nieuwer met OpenSSL-certificaatondersteuning nodig; oudere distributiepakketten voldoen niet altijd. De check gebruikt de bestaande Nextcloud-instellingen en bewaakt metadata-toegang en responstijd, bij HTTPS ook TLS en certificaatverval. Zorg dat de storecredentials `HeadBucket` mogen uitvoeren (`s3:ListBucket` bij AWS), of kies bewust één bestaand object voor `HeadObject` met de bijbehorende leesrechten. Een geweigerde operatie bewijst op zichzelf geen verkeerd wachtwoord.
+Schakel met `monitoring_enable => true` in de S3-resource de alleen-lezen controle in, zoals in het [voorbeeld](examples/docker.pp#L269). Daarvoor moet de centrale monitoring actief zijn en moet de host curl met native SigV4-ondertekening leveren. Voor HTTPS is curl 7.88 of nieuwer met OpenSSL-certificaatondersteuning nodig; oudere distributiepakketten voldoen niet altijd. De check gebruikt de bestaande Nextcloud-instellingen en bewaakt metadata-toegang en responstijd, bij HTTPS ook TLS en certificaatverval. Zorg dat de storecredentials `HeadBucket` mogen uitvoeren (`s3:ListBucket` bij AWS), of kies bewust één bestaand object voor `HeadObject` met de bijbehorende leesrechten. Een geweigerde operatie bewijst op zichzelf geen verkeerd wachtwoord.
 
 Deze controle verstuurt geen schrijfverzoeken en downloadt geen objectinhoud. Zij meet vanaf de monitoringhost en gebruikt bij HTTPS diens CA-verzameling, dus niet het Nextcloud-netwerk of PHP's certificaatbasis. Bij `use_ssl => false` gebruikt ook de check onbeveiligd HTTP: alleen metadata-toegang en responstijd worden beoordeeld; TLS- en certificaatchecks worden overgeslagen. Een TLS-fout bij HTTPS leidt niet tot terugvallen op HTTP. Uploads, decryptie en de volledige bestandsketen worden niet getest. Niet-ondersteunde runtime- of configuratievormen geven `UNKNOWN`. Raadpleeg de [S3 Strings](docker/manifests/nextcloud/s3.pp) voor voorwaarden en overrides en de [checkinterface](docker/templates/nextcloud/check_nextcloud_s3) voor runtimegrenzen. Uitschakelen of weglaten van één monitoringregistratie behoudt de overige checks en de gedeelde executable.
 
@@ -577,7 +577,7 @@ Verwijder een store pas nadat je de data hebt gemigreerd en opslagselecties en g
 
 #### GitLab Runner
 
-Gebruik het [Runner-scenario](examples/docker.pp#L400) op een aparte host of VM voor vertrouwde builds. De manager heeft via de Docker-socket vergaande hosttoegang. Nieuwe automatische registraties geven jobs geen socket of runnerconfiguratie en activeren geen privileged mode. Controleer bij bestaande registraties zelf de executorinstellingen: Puppet beheert de inhoud van `config.toml` niet.
+Gebruik het [Runner-scenario](examples/docker.pp#L403) op een aparte host of VM voor vertrouwde builds. De manager heeft via de Docker-socket vergaande hosttoegang. Nieuwe automatische registraties geven jobs geen socket of runnerconfiguratie en activeren geen privileged mode. Controleer bij bestaande registraties zelf de executorinstellingen: Puppet beheert de inhoud van `config.toml` niet.
 
 Beperk welke projecten de runner mogen gebruiken. De vaste jobpolicy `if-not-present` kan gecachte private images zonder nieuwe registry-autorisatie hergebruiken en houdt veranderlijke tags niet vanzelf actueel.
 
@@ -632,7 +632,7 @@ class { 'gitlab::config':
 }
 ```
 
-Het [GitLab-profiel](examples/site.pp#L150) combineert GitLab met de serverbasis. De Puppet Strings bij [`gitlab`](gitlab/manifests/init.pp) en [`gitlab::config`](gitlab/manifests/config.pp) beschrijven installatie en configuratie.
+Het [GitLab-profiel](examples/site.pp#L163) combineert GitLab met de serverbasis. De Puppet Strings bij [`gitlab`](gitlab/manifests/init.pp) en [`gitlab::config`](gitlab/manifests/config.pp) beschrijven installatie en configuratie.
 
 ### `letsencrypt`
 
@@ -763,7 +763,7 @@ naemon::host { 'web01':
 }
 ```
 
-De [serveropbouw](examples/monitoring.pp#L105) staat in `examples/monitoring.pp`. Zie de Puppet Strings bij [`naemon`](naemon/manifests/init.pp), [`host`](naemon/manifests/host.pp) en [`hostgroup`](naemon/manifests/hostgroup.pp) voor de voorwaarden en configuratie.
+De [serveropbouw](examples/monitoring.pp#L110) staat in `examples/monitoring.pp`. Zie de Puppet Strings bij [`naemon`](naemon/manifests/init.pp), [`host`](naemon/manifests/host.pp) en [`hostgroup`](naemon/manifests/hostgroup.pp) voor de voorwaarden en configuratie.
 
 ### `netplanio`
 
@@ -799,7 +799,7 @@ netplanio::ethernet { 'primary':
 }
 ```
 
-Het [netwerkprofiel](examples/site.pp#L138) staat in `examples/site.pp`. De Puppet Strings bij [`netplanio`](netplanio/manifests/init.pp), [`ethernet`](netplanio/manifests/ethernet.pp) en [`wifi`](netplanio/manifests/wifi.pp) beschrijven de geërfde netwerkinstellingen en interfaceconfiguratie.
+Het [netwerkprofiel](examples/site.pp#L151) staat in `examples/site.pp`. De Puppet Strings bij [`netplanio`](netplanio/manifests/init.pp), [`ethernet`](netplanio/manifests/ethernet.pp) en [`wifi`](netplanio/manifests/wifi.pp) beschrijven de geërfde netwerkinstellingen en interfaceconfiguratie.
 
 ### `nginx`
 
@@ -834,7 +834,7 @@ Gebruik voor reverse proxies bij voorkeur HTTPS naar de achterliggende applicati
 
 Bij een verbindingsfout of timeout toont Nginx de beheerde pagina uit `/etc/nginx/errors/unavailable.html` met HTTP-status 503. Voor een eigen pagina accepteert `unavailable_page` bij `nginx::server` een absoluut pad of een pad relatief aan de `docroot`, zoals in het [webvoorbeeld](examples/web.pp). Dezelfde stringparameter accepteert een `puppet://`-bron, HTML of de uitvoer van `template()` of `epp()`. HTML wordt herkend aan `<` als eerste teken na eventuele witruimte. Puppet beheert een bron of HTML als een statisch bestand per website. Zorg dat de pagina en haar opmaak zonder PHP of backend werken. De [Puppet Strings](nginx/manifests/server.pp) bevatten voorbeelden, bestandsrechten, locatie-overrides en de grenzen van deze foutafhandeling.
 
-Gebruik voor WebSockets het [proxyvoorbeeld](examples/web.pp#L156). Puppet levert daarbij automatisch de benodigde `$connection_upgrade`-map. Gebruik vanuit externe include-bestanden vraagt aanvullende inrichting volgens de [Puppet Strings](nginx/manifests/server.pp).
+Gebruik voor WebSockets het [proxyvoorbeeld](examples/web.pp#L172). Puppet levert daarbij automatisch de benodigde `$connection_upgrade`-map. Gebruik vanuit externe include-bestanden vraagt aanvullende inrichting volgens de [Puppet Strings](nginx/manifests/server.pp).
 
 #### Basisvoorbeeld
 
@@ -847,7 +847,7 @@ class { 'nginx':
 nginx::server { 'app.example.org':
   docroot        => '/var/www/app.example.org',
   php_fpm_enable => false,
-  server_name    => 'app.example.org',
+  hostnames      => 'app.example.org',
 }
 ```
 
@@ -1026,7 +1026,7 @@ class { 'proxmox':
 }
 ```
 
-De plaats van Proxmox in een [serverprofiel](examples/site.pp#L170) staat in `examples/site.pp`; ook daar moet je de pakketbron zelf aanleveren. Zie de [Puppet Strings](proxmox/manifests/init.pp) voor de platformvoorwaarden.
+De plaats van Proxmox in een [serverprofiel](examples/site.pp#L183) staat in `examples/site.pp`; ook daar moet je de pakketbron zelf aanleveren. Zie de [Puppet Strings](proxmox/manifests/init.pp) voor de platformvoorwaarden.
 
 ### `rabbitmq`
 
@@ -1048,7 +1048,7 @@ Regel de RabbitMQ APT-bron vóór de installatie.
 
 Lever bij ingeschakeld beheer een eigen wachtwoord via de Hiera-waarde `rabbitmq::management::admin_password` of geef `admin_password => lookup('rabbitmq::admin_password')` door. Er is geen ingebouwd wachtwoord. Wie bewust geen beheeraccount gebruikt, kiest `admin_enable => false` zonder wachtwoord. Vervang bij bestaande deployments eventueel gebruikte standaardcredentials door een eigen wachtwoord.
 
-`rabbitmq::tcp` houdt de gewone TCP-poort ingeschakeld zolang niet alle drie de certificaatpaden zijn opgegeven, ook met `tcp_enable => false`. Geef daarom het CA-certificaat, servercertificaat en de privésleutel op en zorg dat die bestanden beschikbaar zijn voordat je onversleuteld verkeer uitschakelt. De TLS-listener vereist ook een geldig clientcertificaat.
+`rabbitmq::tcp` houdt de gewone TCP-poort ingeschakeld zolang niet alle drie de certificaatpaden zijn opgegeven, ook met `enabled => false`. Geef daarom het CA-certificaat, servercertificaat en de privésleutel op en zorg dat die bestanden beschikbaar zijn voordat je onversleuteld verkeer uitschakelt. De TLS-listener vereist ook een geldig clientcertificaat.
 
 Declareer voor MQTT `rabbitmq::mqtt` na `rabbitmq::management` en na `rabbitmq::tcp` met alle drie de certificaatpaden, zoals in het [voorbeeld bij de class](rabbitmq/manifests/mqtt.pp). De class schakelt de MQTT-plugin zelf in, maakt de MQTT-vhost aan en gebruikt dezelfde certificaten voor TLS; zonder volledige certificaten faalt de compilatie. Geef MQTT-gebruikers zelf rechten op die vhost. De onversleutelde listener blijft uit tenzij je `tcp_enable => true` kiest; clients sturen hun wachtwoord dan onversleuteld. Weglaten van de class schakelt een eerder geactiveerde plugin niet uit.
 
@@ -1071,11 +1071,11 @@ class { 'rabbitmq::tcp':
   ssl_ca_certificate  => '/etc/rabbitmq/ssl/ca.pem',
   ssl_certificate     => '/etc/rabbitmq/ssl/cert.pem',
   ssl_certificate_key => '/etc/rabbitmq/ssl/key.pem',
-  tcp_enable          => false,
+  enabled             => false,
 }
 ```
 
-Vhosts, exchanges, queues, bindings en gebruikers staan in het [RabbitMQ-scenario](examples/data-services.pp#L63). Zie de Puppet Strings bij [`rabbitmq`](rabbitmq/manifests/init.pp), [`tcp`](rabbitmq/manifests/tcp.pp), [`mqtt`](rabbitmq/manifests/mqtt.pp) en [`management`](rabbitmq/manifests/management.pp) voor de configuratie.
+Vhosts, exchanges, queues, bindings en gebruikers staan in het [RabbitMQ-scenario](examples/data-services.pp#L72). Zie de Puppet Strings bij [`rabbitmq`](rabbitmq/manifests/init.pp), [`tcp`](rabbitmq/manifests/tcp.pp), [`mqtt`](rabbitmq/manifests/mqtt.pp) en [`management`](rabbitmq/manifests/management.pp) voor de configuratie.
 
 ### `ssh`
 
@@ -1168,7 +1168,7 @@ vnstat::ethernet { 'wan':
 }
 ```
 
-Meerdere interfaces en verschillende capaciteiten staan in het [vnStat-scenario](examples/data-services.pp#L173).
+Meerdere interfaces en verschillende capaciteiten staan in het [vnStat-scenario](examples/data-services.pp#L188).
 
 ## Beschikbare checks
 

@@ -74,8 +74,25 @@ class basic_settings::packages (
   Array            $unattended_upgrades_block_packages_extra = [],
   Boolean          $unattended_upgrades_reboot               = false,
 ) {
+  # Share the names used by related resources and their dependencies.
+  $apt_name = 'apt'
+  $apt_transport_https_package = 'apt-transport-https'
+  $auditd_package = 'auditd'
+  $ca_certificates_package = 'ca-certificates'
+  $coreutils_package = 'coreutils'
+  $curl_package = 'curl'
+  $dash_package = 'dash'
+  $debconf_name = 'debconf'
+  $dpkg_name = 'dpkg'
+  $eset = 'eset'
+  $needrestart_name = 'needrestart'
+  $audit_key = 'packages'
+  $snapd_package = 'snapd'
+  $systemd_package = 'systemd'
+  $unattended_upgrades_name = 'unattended-upgrades'
+
   # Set some values
-  $systemd_enable = defined(Package['systemd'])
+  $systemd_enable = defined(Package[$systemd_package])
   $monitoring_enable = defined(Class['basic_settings::monitoring'])
 
   # Get IP versions
@@ -128,7 +145,14 @@ class basic_settings::packages (
 
   # Install missing package-management tools before their dependent packages.
   stdlib::ensure_packages(
-    ['apt', 'coreutils', 'dash', 'dpkg', 'curl', 'gnupg'],
+    [
+      $apt_name,
+      $coreutils_package,
+      $dash_package,
+      $dpkg_name,
+      $curl_package,
+      'gnupg',
+    ],
     {
       'ensure'          => 'installed',
       'install_options' => ['--no-install-recommends', '--no-install-suggests'],
@@ -136,32 +160,32 @@ class basic_settings::packages (
   )
 
   # Repository helpers can already supply the HTTPS trust store.
-  stdlib::ensure_packages('ca-certificates', {
+  stdlib::ensure_packages($ca_certificates_package, {
     'ensure'          => 'installed',
     'install_options' => ['--no-install-recommends', '--no-install-suggests'],
   })
-  Package['apt'] -> Package['ca-certificates']
+  Package[$apt_name] -> Package[$ca_certificates_package]
 
   # Install package
   package { [
       'apt-listchanges',
-      'debconf',
+      $debconf_name,
       'debian-archive-keyring',
       'debian-keyring',
       'dirmngr',
       'libssl-dev',
-      'needrestart',
+      $needrestart_name,
       'ucf',
-      'unattended-upgrades',
+      $unattended_upgrades_name,
     ]:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
-      require         => Package['apt'],
+      require         => Package[$apt_name],
   }
 
   # Install APT transport HTTPS package
-  if (!defined(Package['apt-transport-https'])) {
-    package { 'apt-transport-https':
+  if (!defined(Package[$apt_transport_https_package])) {
+    package { $apt_transport_https_package:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
@@ -187,24 +211,24 @@ class basic_settings::packages (
       '-a always,exit -F arch=b32 -F path=/usr/bin/snapctl -F perm=x -F auid!=unset -F key=software_mgmt',
       '-a always,exit -F arch=b64 -F path=/usr/bin/snapctl -F perm=x -F auid!=unset -F key=software_mgmt',
     ]
-    package { 'snapd':
+    package { $snapd_package:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
   } else {
     # Remove snap
     $snap_rules = []
-    package { 'snapd':
+    package { $snapd_package:
       ensure => purged,
     }
 
     # Remove unnecessary snapd and unminimize files
     file { [
-        '/etc/apt/apt.conf.d/20snapd.conf',
+        "/etc/${apt_name}/${apt_name}.conf.d/20snapd.conf",
         '/etc/xdg/autostart/snap-userd-autostart.desktop',
       ]:
         ensure  => absent,
-        require => Package['snapd'],
+        require => Package[$snapd_package],
     }
   }
 
@@ -234,22 +258,22 @@ class basic_settings::packages (
     }
 
     # Remove man
-    exec { 'packages_man_remove':
+    exec { "${audit_key}_man_remove":
       provider => shell,
       command  => '/usr/bin/rm /usr/bin/man',
       onlyif   => [
         'test -e /usr/bin/man',
-        'test -e /etc/dpkg/dpkg.cfg.d/excludes',
+        "test -e /etc/${dpkg_name}/${dpkg_name}.cfg.d/excludes",
       ],
-      require  => Package['coreutils', 'dash'],
+      require  => Package[$coreutils_package, $dash_package],
     }
 
     # Create list of packages that is suspicious
     $suspicious_packages = ['/usr/bin/do-release-upgrade']
 
     # Setup audit rules
-    if (defined(Package['auditd'])) {
-      basic_settings::security::audit { 'packages':
+    if (defined(Package[$auditd_package])) {
+      basic_settings::security::audit { $audit_key:
         rules                    => flatten($default_rules, $snap_rules),
         rule_suspicious_packages => $suspicious_packages,
       }
@@ -259,27 +283,27 @@ class basic_settings::packages (
     $suspicious_packages = []
 
     # Setup audit rules
-    if (defined(Package['auditd'])) {
-      basic_settings::security::audit { 'packages':
+    if (defined(Package[$auditd_package])) {
+      basic_settings::security::audit { $audit_key:
         rules => flatten($default_rules, $snap_rules),
       }
     }
   }
 
   # Setup audit rules to exclude APT
-  basic_settings::security::audit { 'apt_exclude':
+  basic_settings::security::audit { "${apt_name}_exclude":
     rules => [
       '-a never,exit -F arch=b32 -F exe=/usr/bin/apt-config -F auid=unset',
       '-a never,exit -F arch=b64 -F exe=/usr/bin/apt-config -F auid=unset',
-      '-a never,exit -F arch=b32 -F exe=/usr/lib/apt/apt-helper -F auid=unset',
-      '-a never,exit -F arch=b64 -F exe=/usr/lib/apt/apt-helper -F auid=unset',
+      "-a never,exit -F arch=b32 -F exe=/usr/lib/${apt_name}/${apt_name}-helper -F auid=unset",
+      "-a never,exit -F arch=b64 -F exe=/usr/lib/${apt_name}/${apt_name}-helper -F auid=unset",
     ],
     order => 2,
   }
 
   # Setup APT config dir
   if ($config_dir_enable) {
-    file { '/etc/apt/apt.conf.d':
+    file { "/etc/${apt_name}/${apt_name}.conf.d":
       ensure  => directory,
       purge   => true,
       recurse => true,
@@ -291,19 +315,19 @@ class basic_settings::packages (
   }
 
   # Create APT settings
-  $apt_settings_file = '/etc/apt/apt.conf.d/99-settings.conf'
+  $apt_settings_file = "/etc/${apt_name}/${apt_name}.conf.d/99-settings.conf"
   file { $apt_settings_file:
     ensure  => file,
     content => template('basic_settings/packages/settings.conf'),
     owner   => 'root',
     group   => 'root',
     mode    => '0600',
-    require => Package['coreutils', 'needrestart', 'unattended-upgrades'],
+    require => Package[$coreutils_package, $needrestart_name, $unattended_upgrades_name],
   }
 
   # Setup APT list changes dir
   if ($listchanges_dir_enable) {
-    file { '/etc/apt/listchanges.conf.d':
+    file { "/etc/${apt_name}/listchanges.conf.d":
       ensure  => directory,
       purge   => true,
       recurse => true,
@@ -315,18 +339,18 @@ class basic_settings::packages (
   }
 
   # Create APT list changes settings
-  file { '/etc/apt/listchanges.conf.d/99-settings.conf':
+  file { "/etc/${apt_name}/listchanges.conf.d/99-settings.conf":
     ensure  => file,
     content => template('basic_settings/packages/listchanges.conf'),
     owner   => 'root',
     group   => 'root',
     mode    => '0600',
-    require => Package['unattended-upgrades'],
+    require => Package[$unattended_upgrades_name],
   }
 
   # Setup needrestart dir
   if ($needrestart_dir_enable) {
-    file { '/etc/needrestart/conf.d':
+    file { "/etc/${needrestart_name}/conf.d":
       ensure  => directory,
       purge   => true,
       recurse => true,
@@ -338,20 +362,20 @@ class basic_settings::packages (
   }
 
   # Create needrestart config
-  file { '/etc/needrestart/conf.d/99-settings.conf':
+  file { "/etc/${needrestart_name}/conf.d/99-settings.conf":
     ensure  => file,
     content => template('basic_settings/packages/needrestart.conf'),
     owner   => 'root',
     group   => 'root',
     mode    => '0600',
-    require => Package['needrestart'],
+    require => Package[$needrestart_name],
   }
 
   # Setup virusscanner
   case $antivirus_package {
-    'eset': {
+    $eset: {
       # Setup needrestart rules
-      file { '/etc/needrestart/conf.d/eset_efs.conf':
+      file { "/etc/${needrestart_name}/conf.d/${eset}_efs.conf":
         ensure  => file,
         owner   => 'root',
         group   => 'root',
@@ -366,9 +390,12 @@ class basic_settings::packages (
 
   # Create service check
   if ($monitoring_enable and $basic_settings::monitoring::package != 'none') {
+    # Reuse the package titles in installation and dependency declarations.
+    $mawk_package = 'mawk'
+
     # Install the check tools, including systemd only for the selected inspection path.
-    $monitoring_packages = concat(['findutils', 'grep', 'mawk', 'sed'], $systemd_enable ? {
-      true    => ['systemd'],
+    $monitoring_packages = concat(['findutils', 'grep', $mawk_package, 'sed'], $systemd_enable ? {
+      true    => [$systemd_package],
       default => [],
     })
     stdlib::ensure_packages($monitoring_packages, {
@@ -379,11 +406,11 @@ class basic_settings::packages (
     # Include the APT package managed by the package configuration.
     $monitoring_required_packages = concat(
       $monitoring_packages,
-      ['apt', 'coreutils', 'dash'],
+      [$apt_name, $coreutils_package, $dash_package],
     )
 
     # Register the check after its runtime packages.
-    basic_settings::monitoring::custom { 'apt':
+    basic_settings::monitoring::custom { $apt_name:
       state         => true,
       template      => 'basic_settings/monitoring/check_apt',
       template_data => {
@@ -397,14 +424,14 @@ class basic_settings::packages (
 
     # Keep NCSC collection and evaluation in one check with backend-managed private state.
     $ncsc_required_packages = [
-      'apt',
-      'ca-certificates',
-      'coreutils',
-      'curl',
-      'dash',
-      'dpkg',
+      $apt_name,
+      $ca_certificates_package,
+      $coreutils_package,
+      $curl_package,
+      $dash_package,
+      $dpkg_name,
       'jq',
-      'mawk',
+      $mawk_package,
       'python3',
       'util-linux',
     ]
@@ -425,28 +452,32 @@ class basic_settings::packages (
   }
 
   # Set debconf readline
-  debconf { 'packages_debconf_readline':
-    package => 'debconf',
-    item    => 'debconf/frontend',
+  debconf { "${audit_key}_${debconf_name}_readline":
+    package => $debconf_name,
+    item    => "${debconf_name}/frontend",
     type    => 'select',
     value   => 'Readline',
   }
 
   # Check if we have systemd
   if ($systemd_enable) {
+    # Use the service names consistently in configuration and resource references.
+    $apt_daily = 'apt-daily'
+    $apt_daily_upgrade = 'apt-daily-upgrade'
+
     # Keep APT automation enabled only when systemd owns these timers.
-    service { ['apt-daily.timer', 'apt-daily-upgrade.timer']:
+    service { ["${apt_daily}.timer", "${apt_daily_upgrade}.timer"]:
       ensure  => running,
       enable  => true,
-      require => Package['systemd'],
+      require => Package[$systemd_package],
     }
 
     # Use the shared reload for unit changes without containing it in this class.
     include basic_settings::systemd::reload
 
     # Create drop in for APT upgrade service
-    basic_settings::systemd::drop_in { 'apt_daily_upgrade_settings':
-      target_unit => 'apt-daily-upgrade.timer',
+    basic_settings::systemd::drop_in { "${apt_name}_daily_upgrade_settings":
+      target_unit => "${apt_daily_upgrade}.timer",
       timer       => {
         'OnCalendar'         => ['', '*-*-* 2:00'],
         'RandomizedDelaySec' => 30,
@@ -455,19 +486,22 @@ class basic_settings::packages (
 
     # Attach APT failure notifications only when monitoring integration is available.
     if ($monitoring_enable) {
+      # Build the related settings from their shared names.
+      $notify_failed = 'notify-failed'
+
       # Create drop in for APT service
-      basic_settings::systemd::drop_in { 'apt_daily_notify_failed':
-        target_unit => 'apt-daily.service',
+      basic_settings::systemd::drop_in { "${apt_name}_daily_notify_failed":
+        target_unit => "${apt_daily}.service",
         unit        => {
-          'OnFailure' => 'notify-failed@%i.service',
+          'OnFailure' => "${notify_failed}@%i.service",
         },
       }
 
       # Create drop in for APT upgrade service
-      basic_settings::systemd::drop_in { 'apt_daily_upgrade_notify_failed':
-        target_unit => 'apt-daily-upgrade.service',
+      basic_settings::systemd::drop_in { "${apt_name}_daily_upgrade_notify_failed":
+        target_unit => "${apt_daily_upgrade}.service",
         unit        => {
-          'OnFailure' => 'notify-failed@%i.service',
+          'OnFailure' => "${notify_failed}@%i.service",
         },
       }
     }
@@ -475,29 +509,33 @@ class basic_settings::packages (
 
   # Check if logrotate package exists
   if (defined(Package['logrotate'])) {
-    basic_settings::io::logrotate { 'alternatives':
-      path           => '/var/log/alternatives.log',
-      frequency      => 'monthly',
+    # Share the names used by related resources and their dependencies.
+    $alternatives_name = 'alternatives'
+    $rotation_frequency = 'monthly'
+
+    basic_settings::io::logrotate { $alternatives_name:
+      path           => "/var/log/${alternatives_name}.log",
+      frequency      => $rotation_frequency,
       compress_delay => true,
     }
 
     # Rotate APT transaction and terminal history together.
-    basic_settings::io::logrotate { 'apt':
-      path      => "/var/log/apt/term.log\n/var/log/apt/history.log",
-      frequency => 'monthly',
+    basic_settings::io::logrotate { $apt_name:
+      path      => "/var/log/${apt_name}/term.log\n/var/log/${apt_name}/history.log",
+      frequency => $rotation_frequency,
     }
 
     # Delay dpkg log compression so recent package diagnostics remain directly readable.
-    basic_settings::io::logrotate { 'dpkg':
-      path           => '/var/log/dpkg.log',
-      frequency      => 'monthly',
+    basic_settings::io::logrotate { $dpkg_name:
+      path           => "/var/log/${dpkg_name}.log",
+      frequency      => $rotation_frequency,
       compress_delay => true,
     }
 
     # Keep automatic upgrade, dpkg and shutdown logs on the same monthly rotation.
-    basic_settings::io::logrotate { 'unattended-upgrades':
-      path      => "/var/log/unattended-upgrades/unattended-upgrades.log\n/var/log/unattended-upgrades/unattended-upgrades-dpkg.log\n/var/log/unattended-upgrades/unattended-upgrades-shutdown.log", # lint:ignore:140chars
-      frequency => 'monthly',
+    basic_settings::io::logrotate { $unattended_upgrades_name:
+      path      => "/var/log/${unattended_upgrades_name}/${unattended_upgrades_name}.log\n/var/log/${unattended_upgrades_name}/${unattended_upgrades_name}-${dpkg_name}.log\n/var/log/${unattended_upgrades_name}/${unattended_upgrades_name}-shutdown.log", # lint:ignore:140chars
+      frequency => $rotation_frequency,
     }
   }
 }

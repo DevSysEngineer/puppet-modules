@@ -356,12 +356,29 @@ define docker::nextcloud (
           $env_content = Sensitive.new(template('docker/nextcloud/nextcloud.env'))
 
           # AIO owns its sibling containers; use its lifecycle entry point without enabling daily backups.
-          $nextcloud_start_post_commands = [
+          $start_post_commands = [
             '/usr/bin/docker exec --env START_CONTAINERS=1 nextcloud-aio-mastercontainer /daily-backup.sh',
           ]
-          $nextcloud_stop_pre_commands = [
+          $stop_pre_commands = [
             '/usr/bin/docker exec --env STOP_CONTAINERS=1 nextcloud-aio-mastercontainer /daily-backup.sh',
           ]
+
+          # Share the names used by related resources and their dependencies.
+          $allow_local_remote_servers_name = 'allow_local_remote_servers'
+          $default_language_name = 'default_language'
+          $default_locale_name = 'default_locale'
+          $default_phone_region_name = 'default_phone_region'
+          $default_quota_name = 'default_quota'
+          $defaultapp = 'defaultapp'
+          $files = 'files'
+          $maintenance_repair_expensive = 'maintenance_repair_expensive'
+          $max_chunk_size = 'max_chunk_size'
+          $skeletondirectory = 'skeletondirectory'
+          $smtp = 'smtp'
+          $ssl = 'ssl'
+          $compose_stop_mode = 'stop'
+          $system = 'system'
+          $tls = 'tls'
 
           # Use the proxy wrapper only when the Nextcloud application itself is published.
           if ($server_name != undef) {
@@ -370,7 +387,7 @@ define docker::nextcloud (
               backlog                    => 0,
               client_max_body_size       => '0', # lint:ignore:140chars Nextcloud handles large file uploads itself; do not cap the request body at the proxy.
               compose                    => template('docker/nextcloud/nextcloud.yaml'),
-              compose_stop_action        => 'stop',
+              compose_stop_action        => $compose_stop_mode,
               content_security_policy    => false, # Nextcloud ships its own CSP; avoid a conflicting proxy-level policy.
               deferred                   => true,
               directives                 => ['sendfile on;', 'aio threads;', 'aio_write on;'],
@@ -385,14 +402,14 @@ define docker::nextcloud (
               monitoring_timeout         => $monitoring_timeout,
               multipath                  => true,
               project_directories        => $project_directories,
-              proxy_port                 => $port,
-              proxy_extra_directives     => [
+              port                       => $port,
+              extra_directives           => [
                 'proxy_buffering off;',
                 'proxy_request_buffering off;',
                 'proxy_socket_keepalive on;',
               ],
-              proxy_read_timeout         => '3610s',
-              proxy_scheme               => 'http', # AIO disables application TLS when APACHE_PORT selects external proxy mode.
+              read_timeout               => '3610s',
+              scheme                     => 'http', # AIO disables application TLS when APACHE_PORT selects external proxy mode.
               reuseport                  => true,
               server_name                => $server_name,
               so_keepalive               => 'on',
@@ -401,18 +418,18 @@ define docker::nextcloud (
               ssl_certificate_trusted    => $ssl_certificate_trusted,
               ssl_session_cache          => 'shared:SSL:10m',
               ssl_session_timeout        => '1d',
-              start_post_commands        => $nextcloud_start_post_commands,
-              stop_pre_commands          => $nextcloud_stop_pre_commands,
+              start_post_commands        => $start_post_commands,
+              stop_pre_commands          => $stop_pre_commands,
               target                     => $target,
               require                    => Class['docker'],
             }
 
             # Facts describe running containers before this catalog; AIO siblings created later wait for the next run.
-            $docker_containers = $facts['docker_containers'] ? {
+            $containers = $facts['docker_containers'] ? {
               undef   => {},
               default => $facts['docker_containers'],
             }
-            $aio_child_containers = $docker_containers.filter |String $container, Hash $properties| {
+            $aio_child_containers = $containers.filter |String $container, Hash $properties| {
               $container =~ /^nextcloud-aio-/ and $container != 'nextcloud-aio-mastercontainer'
             }
 
@@ -490,7 +507,7 @@ define docker::nextcloud (
             docker::compose { $name:
               ensure                     => $ensure,
               compose                    => template('docker/nextcloud/nextcloud.yaml'),
-              compose_stop_action        => 'stop',
+              stop_action                => $compose_stop_mode,
               env                        => $env_content,
               monitoring_detail_limit    => $monitoring_detail_limit,
               monitoring_expected_exited => $monitoring_expected_exited,
@@ -501,8 +518,8 @@ define docker::nextcloud (
               monitoring_starting_grace  => $monitoring_starting_grace,
               monitoring_timeout         => $monitoring_timeout,
               project_directories        => $project_directories,
-              start_post_commands        => $nextcloud_start_post_commands,
-              stop_pre_commands          => $nextcloud_stop_pre_commands,
+              start_post_commands        => $start_post_commands,
+              stop_pre_commands          => $stop_pre_commands,
               target                     => $target,
               require                    => Class['docker'],
             }
@@ -555,11 +572,17 @@ define docker::nextcloud (
               ' < /conf/signaling.conf) || exit 1
               | TALK_INSPECT
 
+            # Use the same exec titles in refresh and ordering relationships.
+            $aio_talk = 'nextcloud-aio-talk'
+            $puppet_talk_bitrate = 'puppet-talk-bitrate'
+            $signaling = 'signaling'
+            $talk_signaling_restart = 'talk_signaling_restart'
+
             # sed -i stages the replacement; validation must succeed before any write, preserving AIO-owned content and mode.
             $talk_bitrate_write = join([
               $talk_bitrate_inspect,
               'SED=$(command -v sed) || exit 1',
-              '[ -z "$EDITS" ] || $SED -i -e "$EDITS" /conf/signaling.conf',
+              "[ -z \"\$EDITS\" ] || \$SED -i -e \"\$EDITS\" /conf/${signaling}.conf",
             ], "\n")
             $talk_bitrate_unless = join([$talk_bitrate_inspect, '[ -z "$EDITS" ]'], "\n")
 
@@ -569,29 +592,29 @@ define docker::nextcloud (
                 '/bin/sh',
                 '-c',
                 $talk_bitrate_write,
-                'puppet-talk-bitrate',
+                $puppet_talk_bitrate,
                 $talk_stream_value,
                 $talk_screen_value,
               ],
               compose_name   => $name,
-              container_name => 'nextcloud-aio-talk',
+              container_name => $aio_talk,
               onlyif         => ['/bin/true'],
               unless         => [
                 '/bin/sh',
                 '-c',
                 $talk_bitrate_unless,
-                'puppet-talk-bitrate',
+                $puppet_talk_bitrate,
                 $talk_stream_value,
                 $talk_screen_value,
               ],
-              notify         => Docker::Compose::Exec["${name}_talk_signaling_restart"],
+              notify         => Docker::Compose::Exec["${name}_${talk_signaling_restart}"],
             }
 
             # Coalesce both bitrate changes into one Dinit service restart and propagate its exit status unchanged.
-            docker::compose::exec { "${name}_talk_signaling_restart":
-              command        => ['dinitctl', '--system', 'restart', 'signaling'],
+            docker::compose::exec { "${name}_${talk_signaling_restart}":
+              command        => ['dinitctl', '--system', 'restart', $signaling],
               compose_name   => $name,
-              container_name => 'nextcloud-aio-talk',
+              container_name => $aio_talk,
               onlyif         => ['/bin/true'],
               refreshonly    => true,
             }
@@ -613,23 +636,26 @@ define docker::nextcloud (
               default => $config_value,
             }
 
+            # Build the related settings from their shared names.
+            $spreed = 'spreed'
+
             # The shared OCC resource preserves argument boundaries and skips an uninitialized Nextcloud instance.
             docker::nextcloud::occ { "${name}_talk_${config_key}":
               command      => [
                 'config:app:set',
-                'spreed',
+                $spreed,
                 $config_key,
                 '--type=string',
                 "--value=${talk_value}",
               ],
               compose_name => $name,
-              unless       => ['config:app:get', 'spreed', $config_key],
+              unless       => ['config:app:get', $spreed, $config_key],
               unless_json  => stdlib::to_json($talk_value),
             }
           }
 
           # All detectors share this event-only repair; Nextcloud may include more than mimetype migrations.
-          docker::nextcloud::occ { "${name}_maintenance_repair_expensive":
+          docker::nextcloud::occ { "${name}_${maintenance_repair_expensive}":
             command      => ['maintenance:repair', '--include-expensive'],
             compose_name => $name,
             refreshonly  => true,
@@ -642,23 +668,23 @@ define docker::nextcloud (
             command      => ['setupchecks', '', $mimetype_check],
             compose_name => $name,
             command_json => '"warning"',
-            json_path    => ['system', $mimetype_check, 'severity'],
+            json_path    => [$system, $mimetype_check, 'severity'],
             json_returns => [0, 1],
             unless_json  => '"success"',
-            notify       => Docker::Nextcloud::Occ["${name}_maintenance_repair_expensive"],
+            notify       => Docker::Nextcloud::Occ["${name}_${maintenance_repair_expensive}"],
           }
 
           # The OCC wrapper orders guarded updates after the stack; installation must finish in AIO first.
-          docker::nextcloud::occ { "${name}_default_quota":
+          docker::nextcloud::occ { "${name}_${default_quota_name}":
             command      => [
               'config:app:set',
-              'files',
-              'default_quota',
+              $files,
+              $default_quota_name,
               '--value',
               $default_quota,
             ],
             compose_name => $name,
-            unless       => ['config:app:get', 'files', 'default_quota'],
+            unless       => ['config:app:get', $files, $default_quota_name],
             unless_json  => stdlib::to_json($default_quota),
           }
 
@@ -670,106 +696,115 @@ define docker::nextcloud (
               false => '0',
             }
 
+            # Share the names used by related resources and their dependencies.
+            $appstore_link_shown_name = 'appstore_link_shown'
+            $core = 'core'
+
             # Keep the boolean write type while comparing the representation returned by OCC.
-            docker::nextcloud::occ { "${name}_appstore_link_shown":
+            docker::nextcloud::occ { "${name}_${appstore_link_shown_name}":
               command      => [
                 'config:app:set',
-                'core',
-                'appstore_link_shown',
+                $core,
+                $appstore_link_shown_name,
                 "--value=${appstore_link_shown}",
                 '--type=boolean',
               ],
               compose_name => $name,
-              unless       => ['config:app:get', 'core', 'appstore_link_shown'],
+              unless       => ['config:app:get', $core, $appstore_link_shown_name],
               unless_json  => stdlib::to_json($appstore_link_shown_value),
             }
           }
 
           # Keep local remote requests restricted unless the deployment explicitly enables them.
-          docker::nextcloud::occ { "${name}_allow_local_remote_servers":
+          docker::nextcloud::occ { "${name}_${allow_local_remote_servers_name}":
             command      => [
-              'config:system:set',
-              'allow_local_remote_servers',
+              "config:${system}:set",
+              $allow_local_remote_servers_name,
               "--value=${allow_local_remote_servers}",
               '--type=boolean',
             ],
             compose_name => $name,
-            unless       => ['config:system:get', 'allow_local_remote_servers'],
+            unless       => ["config:${system}:get", $allow_local_remote_servers_name],
             unless_json  => stdlib::to_json($allow_local_remote_servers),
           }
 
           # Compare the string stored by config:app:set so an unchanged chunk size does not trigger another write.
           $files_max_chunk_size_string = String($files_max_chunk_size)
-          docker::nextcloud::occ { "${name}_files_max_chunk_size":
+          docker::nextcloud::occ { "${name}_${files}_${max_chunk_size}":
             command      => [
               'config:app:set',
-              'files',
-              'max_chunk_size',
+              $files,
+              $max_chunk_size,
               '--value',
               $files_max_chunk_size_string,
             ],
             compose_name => $name,
-            unless       => ['config:app:get', 'files', 'max_chunk_size'],
+            unless       => ['config:app:get', $files, $max_chunk_size],
             unless_json  => stdlib::to_json($files_max_chunk_size_string),
           }
 
           # Set the default UI language for new sessions.
-          docker::nextcloud::occ { "${name}_default_language":
+          docker::nextcloud::occ { "${name}_${default_language_name}":
             command      => [
-              'config:system:set',
-              'default_language',
+              "config:${system}:set",
+              $default_language_name,
               '--value',
               $default_language,
             ],
             compose_name => $name,
-            unless       => ['config:system:get', 'default_language'],
+            unless       => ["config:${system}:get", $default_language_name],
             unless_json  => stdlib::to_json($default_language),
           }
 
           # Set the default locale for number, date and currency formatting.
-          docker::nextcloud::occ { "${name}_default_locale":
+          docker::nextcloud::occ { "${name}_${default_locale_name}":
             command      => [
-              'config:system:set',
-              'default_locale',
+              "config:${system}:set",
+              $default_locale_name,
               '--value',
               $default_locale,
             ],
             compose_name => $name,
-            unless       => ['config:system:get', 'default_locale'],
+            unless       => ["config:${system}:get", $default_locale_name],
             unless_json  => stdlib::to_json($default_locale),
           }
 
           # Set the default region for phone numbers entered without a country prefix.
-          docker::nextcloud::occ { "${name}_default_phone_region":
+          docker::nextcloud::occ { "${name}_${default_phone_region_name}":
             command      => [
-              'config:system:set',
-              'default_phone_region',
+              "config:${system}:set",
+              $default_phone_region_name,
               '--value',
               $default_phone_region,
             ],
             compose_name => $name,
-            unless       => ['config:system:get', 'default_phone_region'],
+            unless       => ["config:${system}:get", $default_phone_region_name],
             unless_json  => stdlib::to_json($default_phone_region),
           }
 
           # Set the app users land on after login.
-          docker::nextcloud::occ { "${name}_defaultapp":
-            command      => ['config:system:set', 'defaultapp', '--value', $default_app],
+          docker::nextcloud::occ { "${name}_${defaultapp}":
+            command      => [
+              "config:${system}:set",
+              $defaultapp,
+              '--value',
+              $default_app,
+            ],
             compose_name => $name,
-            unless       => ['config:system:get', 'defaultapp'],
+            unless       => ["config:${system}:get", $defaultapp],
             unless_json  => stdlib::to_json($default_app),
           }
 
           # Control the sample content copied into new users' file lists; empty disables it.
-          docker::nextcloud::occ { "${name}_skeletondirectory":
+          docker::nextcloud::occ { "${name}_${skeletondirectory}":
             command      => [
-              'config:system:set',
-              'skeletondirectory',
+              "config:${system}:set",
+              $skeletondirectory,
               '--value',
               $skeleton_directory,
             ],
             compose_name => $name,
-            unless       => ['config:system:get', 'skeletondirectory'],
+            unless       => ["config:${system}:get", $skeletondirectory],
             unless_json  => stdlib::to_json($skeleton_directory),
           }
 
@@ -781,22 +816,25 @@ define docker::nextcloud (
 
           # Each selection changes only its own key and retains the named stores and existing user mappings.
           $objectstore_selections.each |$selection, $store| {
-            docker::nextcloud::occ { "${name}_objectstore_${selection}":
+            # Share the names used by related resources and their dependencies.
+            $objectstore = 'objectstore'
+
+            docker::nextcloud::occ { "${name}_${objectstore}_${selection}":
               command      => [
                 'config:system:set',
-                'objectstore',
+                $objectstore,
                 $selection,
                 '--value',
                 $store,
               ],
               compose_name => $name,
-              unless       => ['config:system:get', 'objectstore', $selection],
+              unless       => ['config:system:get', $objectstore, $selection],
               unless_json  => stdlib::to_json($store),
             }
 
             # Order managed stores before use while allowing stores provisioned outside this catalog.
             Docker::Nextcloud::S3 <| title == $store and compose_name == $name |>
-              -> Docker::Nextcloud::Occ["${name}_objectstore_${selection}"]
+              -> Docker::Nextcloud::Occ["${name}_${objectstore}_${selection}"]
           }
 
           # AIO's separate HTTPS admin endpoint reuses the same proxy implementation without deploying Compose twice.
@@ -815,9 +853,9 @@ define docker::nextcloud (
               deferred                => true,
               directives              => $admin_whitelist_directives,
               multipath               => true,
-              proxy_port              => $admin_port,
-              proxy_scheme            => 'https',
-              proxy_ssl_verify        => $ssl_verify,
+              port                    => $admin_port,
+              scheme                  => 'https',
+              ssl_verify              => $ssl_verify,
               reuseport               => true,
               server_name             => $admin_server_name,
               so_keepalive            => 'on',
@@ -862,10 +900,10 @@ define docker::nextcloud (
           # Validate credentials without including their values in diagnostic messages.
           if ($smtp_password_unwrapped !~ /\A[^\r\n]*\z/) {
             # Authentik's environment and the shared SMTP interface require a single-line password.
-            $smtp_credentials_fail_text = 'SMTP smtp_password must not contain newlines.'
+            $smtp_credentials_fail_text = "SMTP ${smtp}_password must not contain newlines."
           } elsif (($smtp_username_correct == undef) != ($smtp_password_correct == undef)) {
             # A partial credential pair cannot establish the requested authentication.
-            $smtp_credentials_fail_text = 'SMTP authentication requires both smtp_username and a nonempty smtp_password.'
+            $smtp_credentials_fail_text = "SMTP authentication requires both ${smtp}_username and a nonempty ${smtp}_password."
           } else {
             # A complete pair enables authentication; an absent pair leaves the relay anonymous.
             $smtp_credentials_fail_text = undef
@@ -879,7 +917,7 @@ define docker::nextcloud (
           }
 
           # Nextcloud's mailer cannot enforce STARTTLS; do not silently downgrade a requested transport.
-          if ($smtp_credentials_fail_text == undef and $smtp_security != 'tls') {
+          if ($smtp_credentials_fail_text == undef and $smtp_security != $tls) {
             # Nextcloud stores a plain sender address as separate local-part and domain keys.
             if ($smtp_from_correct == undef or $smtp_from_correct =~ /\A[^@\s]+@[^@\s]+\z/) {
               # Undef sender fields stay out of the OCC resource set.
@@ -904,11 +942,11 @@ define docker::nextcloud (
                 if ($smtp_server_correct != undef) {
                   # None selects automatic STARTTLS; absent credentials explicitly disable previously configured authentication.
                   $smtp_secure_correct = $smtp_security ? {
-                    'ssl'   => 'ssl',
+                    $ssl   => $ssl,
                     default => '',
                   }
                   $smtp_settings = $smtp_options + {
-                    'mail_smtpmode'   => 'smtp',
+                    'mail_smtpmode'   => $smtp,
                     'mail_smtphost'   => $smtp_server_correct,
                     'mail_smtpsecure' => $smtp_secure_correct,
                     'mail_smtpauth'   => $smtp_username_correct != undef,
@@ -938,15 +976,15 @@ define docker::nextcloud (
                   }
                 }
               } else {
-                fail('docker::nextcloud SMTP options require smtp_server or a nonempty basic_settings::smtp_server.')
+                fail("docker::nextcloud SMTP options require ${smtp}_server or a nonempty basic_settings::smtp_server.")
               }
             } else {
-              fail('docker::nextcloud smtp_from must be a plain local-part@domain address without a display name.')
+              fail("docker::nextcloud ${smtp}_from must be a plain local-part@domain address without a display name.")
             }
           } else {
             # Preserve the specific credential diagnostic before checking Nextcloud's transport limitation.
             $smtp_fail_text = $smtp_credentials_fail_text ? {
-              undef   => 'docker::nextcloud cannot enforce STARTTLS: smtp_security tls is unsupported; use none or ssl.',
+              undef   => "docker::nextcloud cannot enforce STARTTLS: ${smtp}_security ${tls} is unsupported; use none or ${ssl}.",
               default => $smtp_credentials_fail_text,
             }
             fail($smtp_fail_text)

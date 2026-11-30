@@ -128,8 +128,11 @@ class gitlab::config (
       $letsencrypt = false
     }
 
+    # Use the same exec titles in refresh and ordering relationships.
+    $reconfigure_exec = 'gitlab_config_reconfigure'
+
     # Reload source list
-    exec { 'gitlab_config_reconfigure':
+    exec { $reconfigure_exec:
       command     => '/usr/bin/gitlab-ctl reconfigure',
       timeout     => 0,
       refreshonly => true,
@@ -142,7 +145,7 @@ class gitlab::config (
       owner   => 'root',
       group   => 'root',
       mode    => '0600',
-      notify  => Exec['gitlab_config_reconfigure'],
+      notify  => Exec[$reconfigure_exec],
     }
   } else {
     fail('Class gitlab is not defined, but is required for gitlab::config')

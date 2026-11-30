@@ -42,8 +42,14 @@ class basic_settings::packages::voxpupuli (
     default => $puppet_version,
   }
 
+  # Share the names used by related resources and their dependencies.
+  $apt_name = 'apt'
+  $source_reload_exec = 'basic_settings_source_reload'
+  $openvox_keyring = 'openvox-keyring'
+  $package_voxpupuli_source_exec = 'package_voxpupuli_source'
+
   # Provide the shell and source-list tools on both installation and removal paths.
-  $source_packages = ['apt', 'coreutils', 'dash']
+  $source_packages = [$apt_name, 'coreutils', 'dash']
   stdlib::ensure_packages($source_packages, {
     'ensure'          => 'installed',
     'install_options' => ['--no-install-recommends', '--no-install-suggests'],
@@ -52,27 +58,27 @@ class basic_settings::packages::voxpupuli (
   # Check if we need newer format for APT
   if ($deb_version == '822') {
     # Use the .sources filename for a deb822 repository definition.
-    $file = '/etc/apt/sources.list.d/voxpupuli.sources'
-    $alternative = '/etc/apt/sources.list.d/voxpupuli.list'
+    $file = "/etc/${apt_name}/sources.list.d/voxpupuli.sources"
+    $alternative = "/etc/${apt_name}/sources.list.d/voxpupuli.list"
   } else {
     # Use the .list filename for a one-line APT repository definition.
-    $file = '/etc/apt/sources.list.d/voxpupuli.list'
-    $alternative = '/etc/apt/sources.list.d/voxpupuli.sources'
+    $file = "/etc/${apt_name}/sources.list.d/voxpupuli.list"
+    $alternative = "/etc/${apt_name}/sources.list.d/voxpupuli.sources"
   }
 
   # Remove the unused source format on both lifecycle paths before any source exec refreshes APT.
   file { $alternative:
     ensure  => absent,
     require => Package[$source_packages],
-    before  => Exec['package_voxpupuli_source'],
-    notify  => Exec['basic_settings_source_reload'],
+    before  => Exec[$package_voxpupuli_source_exec],
+    notify  => Exec[$source_reload_exec],
   }
 
   # Even cleanup without a source exec change must refresh APT after source handling has finished.
-  Exec['package_voxpupuli_source'] -> Exec['basic_settings_source_reload']
+  Exec[$package_voxpupuli_source_exec] -> Exec[$source_reload_exec]
 
   # Set keyrings file
-  $key = '/usr/share/keyrings/openvox-keyring.gpg'
+  $key = "/usr/share/keyrings/${openvox_keyring}.gpg"
 
   # Escape repository paths before using them in exec commands and guards.
   $file_shell = stdlib::shell_escape($file)
@@ -94,7 +100,7 @@ class basic_settings::packages::voxpupuli (
     $repository_required_packages = concat($source_packages, $repository_packages)
 
     # Set URL
-    $url = 'https://apt.voxpupuli.org'
+    $url = "https://${apt_name}.voxpupuli.org"
 
     # Get source
     if ($deb_version == '822') {
@@ -109,15 +115,15 @@ class basic_settings::packages::voxpupuli (
     $source_shell = stdlib::shell_escape("# Managed by puppet\\n${source}")
 
     # Install voxpupuli repo
-    exec { 'package_voxpupuli_source':
+    exec { $package_voxpupuli_source_exec:
       provider => shell,
-      command  => "/usr/bin/printf %b ${source_shell} > ${file_shell}; /usr/bin/curl -fsSLo ${key_shell} https://apt.voxpupuli.org/openvox-keyring.gpg; chmod 644 ${key_shell}; /usr/bin/apt-get update", # lint:ignore:140chars
+      command  => "/usr/bin/printf %b ${source_shell} > ${file_shell}; /usr/bin/curl -fsSLo ${key_shell} https://${apt_name}.voxpupuli.org/${openvox_keyring}.gpg; chmod 644 ${key_shell}; /usr/bin/apt-get update", # lint:ignore:140chars
       unless   => "test -e ${file_shell} && printf %b ${source_shell} | /usr/bin/cmp -s - ${file_shell}",
       require  => Package[$repository_required_packages],
     }
   } else {
     # Remove voxpupuli repo
-    exec { 'package_voxpupuli_source':
+    exec { $package_voxpupuli_source_exec:
       provider => shell,
       command  => "/usr/bin/rm ${file_shell} && /usr/bin/apt-get update",
       onlyif   => "test -e ${file_shell}",

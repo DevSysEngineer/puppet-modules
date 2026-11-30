@@ -76,8 +76,11 @@ class basic_settings::assistent (
     $keyboard_enable_correct = $keyboard_enable
   }
 
+  # Share the names used by related resources and their dependencies.
+  $console_setup_name = 'console-setup'
+
   # Share console packages between management, ordering and removal.
-  $keyboard_packages = ['console-setup', 'keyboard-configuration']
+  $keyboard_packages = [$console_setup_name, 'keyboard-configuration']
 
   # Keep debconf and the persistent configuration aligned without reloading the active console.
   if ($keyboard_enable_correct) {
@@ -134,7 +137,7 @@ class basic_settings::assistent (
     }
 
     # Create console-setup config
-    file { '/etc/default/console-setup':
+    file { "/etc/default/${console_setup_name}":
       ensure  => file,
       content => template('basic_settings/assistent/console-setup'),
       owner   => 'root',
@@ -149,12 +152,12 @@ class basic_settings::assistent (
     }
 
     # Remove dir
-    file { '/etc/console-setup':
+    file { "/etc/${console_setup_name}":
       ensure  => absent,
       recurse => true,
       purge   => true,
       force   => true,
-      require => Package['console-setup'],
+      require => Package[$console_setup_name],
     }
   }
 }

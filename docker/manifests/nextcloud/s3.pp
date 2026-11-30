@@ -189,10 +189,15 @@ define docker::nextcloud::s3 (
   Optional[Boolean]                                           $verify_bucket_exists         = undef,
   Optional[String[1]]                                         $version                      = undef,
 ) {
+  # Build the related settings from their shared names.
+  $arguments_name = 'arguments'
+  $class = 'class'
+  $objectstore = 'objectstore'
+
   # Docker supplies the host runtime; the OCC wrapper owns the AIO invocation.
   if (defined(Class['docker'])) {
     # Reject selection keys and the legacy single-store fields so this resource only owns a named store.
-    if ($name =~ /\A[A-Za-z0-9][A-Za-z0-9_.-]*\z/ and !($name in ['default', 'root', 'class', 'arguments'])) {
+    if ($name =~ /\A[A-Za-z0-9][A-Za-z0-9_.-]*\z/ and !($name in ['default', 'root', $class, $arguments_name])) {
       # Removal needs only a name; creation requires the three S3 credentials/settings.
       if ($ensure == absent or ($bucket != undef and $key != undef and $secret != undef and $proxy != true)) {
         # Serialize real Puppet data and preserve false, integer and fractional values without copying defaults.
@@ -236,13 +241,13 @@ define docker::nextcloud::s3 (
             'config:system:set',
             '--type=json',
             Sensitive("--value=${objectstore_json}"),
-            'objectstore',
+            $objectstore,
             $name,
           ]
           $expected_json = Sensitive($objectstore_json)
         } else {
           # OCC renders the explicit missing-value fallback as a JSON string, distinct from any objectstore object.
-          $command = ['config:system:delete', 'objectstore', $name]
+          $command = ['config:system:delete', $objectstore, $name]
           $expected_json = '"null"'
         }
 
@@ -254,7 +259,7 @@ define docker::nextcloud::s3 (
           unless       => [
             'config:system:get',
             '--default-value=null',
-            'objectstore',
+            $objectstore,
             $name,
           ],
           unless_json  => $expected_json,
@@ -273,6 +278,9 @@ define docker::nextcloud::s3 (
           and ($monitoring_object == undef or $monitoring_object !~ /[\x00-\x1f\x7f]/)
         )
         if ($monitoring_settings_valid) {
+          # Share the names used by related resources and their dependencies.
+          $nextcloud_s3_name = 'nextcloud_s3'
+
           # Assemble only explicit runtime overrides; the executable owns all measurement defaults.
           if ($monitoring_active) {
             # Shell escaping preserves object keys without permitting new INI lines.
@@ -294,7 +302,7 @@ define docker::nextcloud::s3 (
 
             # Registration waits for the shared executable and the named store configuration.
             $monitoring_require = [
-              Basic_settings::Monitoring::Custom['nextcloud_s3'],
+              Basic_settings::Monitoring::Custom[$nextcloud_s3_name],
               Docker::Nextcloud::Occ["s3_${name}"],
             ]
           } else {
@@ -307,12 +315,12 @@ define docker::nextcloud::s3 (
           $monitoring_ensure = $monitoring_active ? { true => present, default => absent }
 
           # The central backend owns executable paths and registration cleanup.
-          basic_settings::monitoring::custom { "nextcloud_s3_${name}":
+          basic_settings::monitoring::custom { "${nextcloud_s3_name}_${name}":
             ensure   => $monitoring_ensure,
             cmd      => $monitoring_cmd,
             friendly => "Nextcloud S3 ${name}",
             interval => $monitoring_interval,
-            script   => 'nextcloud_s3',
+            script   => $nextcloud_s3_name,
             timeout  => $monitoring_timeout,
             require  => $monitoring_require,
           }
@@ -323,9 +331,9 @@ define docker::nextcloud::s3 (
         fail('docker::nextcloud::s3 requires bucket, key and secret when present; proxy must be a URL or false.')
       }
     } else {
-      fail('docker::nextcloud::s3 requires a valid objectstore name; default, root, class and arguments are reserved.')
+      fail("docker::nextcloud::s3 requires a valid ${objectstore} name; default, root, ${class} and ${arguments_name} are reserved.")
     }
   } else {
-    fail('docker::nextcloud::s3 requires the docker class before its declaration.')
+    fail("docker::nextcloud::s3 requires the docker ${class} before its declaration.")
   }
 }

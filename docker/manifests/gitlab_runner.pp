@@ -148,6 +148,10 @@ define docker::gitlab_runner (
   String                                $runner_url                 = 'https://gitlab.com/',
   String                                $target                     = 'services',
 ) {
+  # Share the names used by related resources and their dependencies.
+  $docker = 'docker'
+  $runner = 'runner'
+
   # Restrict project names to the Compose grammar before deriving paths and unit identities.
   if ($name =~ /\A[a-z0-9][a-z0-9_-]*\z/) {
     # Removal must remain possible without the Docker or systemd parent classes.
@@ -165,7 +169,7 @@ define docker::gitlab_runner (
           and $runner_uri.port =~ Integer[1, 65535]) {
           undef
         } else {
-          'docker::gitlab_runner runner_url must be a credential-free HTTPS URL with a hostname and valid port, without query strings or fragments.' # lint:ignore:140chars
+          "docker::gitlab_runner ${runner}_url must be a credential-free HTTPS URL with a hostname and valid port, without query strings or fragments." # lint:ignore:140chars
         }
 
         # Reject invalid addresses before creating the stack, while accepting an omitted or empty override.
@@ -176,7 +180,7 @@ define docker::gitlab_runner (
         $runner_ip_error = $runner_ip_correct ? {
           undef                       => undef,
           Stdlib::IP::Address::Nosubnet => undef,
-          default                     => 'docker::gitlab_runner runner_ip must be a valid IPv4 or IPv6 address without a subnet.',
+          default                     => "docker::gitlab_runner ${runner}_ip must be a valid IPv4 or IPv6 address without a subnet.",
         }
         if ($runner_url_error == undef and $runner_ip_error == undef
           and $runner_description =~ /\A[^[:cntrl:]]+\z/ and $runner_description !~ /\A\s|\s\z/
@@ -185,8 +189,8 @@ define docker::gitlab_runner (
           $runner_host = $runner_uri.host
 
           # Keep bootstrap material outside the config directory mounted by the manager.
-          $project_directory = "/opt/docker/${name}"
-          $token_file = "${project_directory}/runner-token"
+          $project_directory = "/opt/${docker}/${name}"
+          $token_file = "${project_directory}/${runner}-token"
 
           # Always refresh the exact latest tag; otherwise download the manager image when missing.
           $compose_pull = $image_tag ? {
@@ -233,30 +237,33 @@ define docker::gitlab_runner (
             mode      => '0600',
             backup    => false,
             show_diff => false,
-            require   => File["docker_compose_${name}_project_directory"],
+            require   => File["${docker}_compose_${name}_project_directory"],
           }
 
           # Puppet's creates guard reads only local file existence, including during --noop.
           if ($auto_register) {
+            # Use the same exec titles in refresh and ordering relationships.
+            $register = 'register'
+
             # Read the token from stdin inside the container, keeping it out of Docker arguments and its stored environment.
             $token_reader = join([
               'set -eu; umask 077; exec >/dev/null 2>&1;',
               'CI_SERVER_TOKEN=$(cat); export CI_SERVER_TOKEN;',
-              'exec gitlab-runner register "$@"',
+              "exec gitlab-${runner} ${register} \"\$@\"",
             ], ' ')
 
             # Reuse Compose container selection and argument escaping while retaining the private token input.
-            docker::compose::exec { "docker_gitlab_runner_register_${name}":
+            docker::compose::exec { "${docker}_gitlab_${runner}_${register}_${name}":
               command      => [
                 '/bin/sh',
                 '-c',
                 $token_reader,
-                'register',
+                $register,
                 '--non-interactive',
                 '--url',
                 $runner_url,
                 '--executor',
-                'docker',
+                $docker,
                 '--docker-image',
                 'alpine:latest',
                 '--docker-pull-policy',
@@ -265,7 +272,7 @@ define docker::gitlab_runner (
                 $runner_description,
               ],
               compose_name => $name,
-              service      => 'runner',
+              service      => $runner,
               creates      => "${project_directory}/config/config.toml",
               stdin_file   => $token_file,
               timeout      => 300,
@@ -273,10 +280,10 @@ define docker::gitlab_runner (
             }
           }
         } else {
-          fail(pick($runner_url_error, $runner_ip_error, 'docker::gitlab_runner requires a printable runner_description and an image_tag without line breaks.')) # lint:ignore:140chars
+          fail(pick($runner_url_error, $runner_ip_error, "docker::gitlab_runner requires a printable ${runner}_description and an image_tag without line breaks.")) # lint:ignore:140chars
         }
       } else {
-        fail('docker::gitlab_runner requires the docker and basic_settings::systemd classes before deploying a runner.')
+        fail("docker::gitlab_runner requires the ${docker} and basic_settings::systemd classes before deploying a ${runner}.")
       }
     } else {
       docker::compose { $name:

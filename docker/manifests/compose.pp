@@ -46,19 +46,15 @@
 #   Initialization variables do not update existing database contents or roles; apply identity and password changes
 #   to PostgreSQL itself as well.
 #
+# @param checksum
+#   Optional SHA256 checksum for a Compose file source. Unavailable with inline or rendered content.
+#   This is most useful for HTTPS sources where unexpected upstream changes should fail the Puppet run.
+#
 # @param compose
 #   Compose document as inline text, including the result of template() or epp(), or a file source starting with
 #   https://, file:///, or puppet:///. URI schemes are case-insensitive; other URI schemes are rejected.
 #   Local files use file:/// with an absolute agent-side path. Supply this parameter for a present stack.
 #   Source files and inline documents must include their own management comment.
-#
-# @param compose_checksum
-#   Optional SHA256 checksum for a Compose file source. Unavailable with inline or rendered content.
-#   This is most useful for HTTPS sources where unexpected upstream changes should fail the Puppet run.
-#
-# @param compose_stop_action
-#   Compose action after stop_pre_commands. Defaults to down, which runs `down --remove-orphans`; stop retains
-#   containers and networks by running `stop`. Used only by the generated systemd service.
 #
 # @param ensure
 #   Defaults to present. Absent deletes the entire project directory, including database backups and project-local
@@ -116,6 +112,10 @@
 #   Commands run as root under the Compose service's hardening and timeouts. Callers must supply and order any
 #   extra executables or files before the stack. Do not include secrets: the unit is publicly readable.
 #
+# @param stop_action
+#   Compose action after stop_pre_commands. Defaults to down, which runs `down --remove-orphans`; stop retains
+#   containers and networks by running `stop`. Used only by the generated systemd service.
+#
 # @param stop_pre_commands
 #   Ordered systemd ExecStop command lines before the Compose stop action. Defaults to [], adding no commands.
 #   Uses the same syntax, execution context and prerequisite contract as start_post_commands. A command failure
@@ -142,9 +142,8 @@ define docker::compose (
   Integer[1]                                   $backup_database_retention_days = 7,
   Optional[Enum['postgresql']]                 $backup_database_type           = undef,
   Optional[Pattern[/\A[A-Za-z0-9_.-]+\z/]]     $backup_service                 = undef,
+  Optional[Pattern[/\A[0-9a-fA-F]{64}\z/]]     $checksum                       = undef,
   Optional[String]                             $compose                        = undef,
-  Optional[Pattern[/\A[0-9a-fA-F]{64}\z/]]     $compose_checksum               = undef,
-  Enum['down', 'stop']                         $compose_stop_action            = 'down',
   Enum['present', 'absent']                    $ensure                         = present,
   Optional[Variant[String, Sensitive[String]]] $env                            = undef,
   Optional[Integer[1]]                         $monitoring_detail_limit        = undef,
@@ -162,22 +161,31 @@ define docker::compose (
   }]]                                          $project_directories            = {},
   Enum['always', 'missing', 'never']           $pull                           = 'missing',
   Array[Pattern[/\A[^\r\n]+\z/]]               $start_post_commands            = [],
+  Enum['down', 'stop']                         $stop_action                    = 'down',
   Array[Pattern[/\A[^\r\n]+\z/]]               $stop_pre_commands              = [],
   Hash                                         $systemd_service                = {},
   Hash                                         $systemd_unit                   = {},
   String                                       $target                         = 'services',
 ) {
+  # Reuse the package titles in installation and dependency declarations.
+  $engine_name = 'docker'
+
   # Validate the compose name to avoid issues with file paths and systemd unit names.
   if ($name =~ /\A[a-zA-Z0-9][a-zA-Z0-9_.-]*\z/ and defined(Class['docker'])) {
+    # Name the Compose file and the resource aliases exposed to callers.
+    $file_basename = 'docker-compose'
+    $resource_prefix = 'docker_compose'
+
     # Keep the Compose and environment files inside this project's directory.
-    $project_directory = "/opt/docker/${name}"
-    $compose_file = "${project_directory}/docker-compose.yml"
+    $project_directory = "/opt/${engine_name}/${name}"
+
+    $file = "${project_directory}/${file_basename}.yml"
     $env_file = "${project_directory}/.env"
 
     # Give callers stable resource aliases for this project's files.
-    $project_directory_alias = "docker_compose_${name}_project_directory"
-    $compose_file_alias = "docker_compose_${name}_compose_file"
-    $env_file_alias = "docker_compose_${name}_env_file"
+    $project_directory_alias = "${resource_prefix}_${name}_project_directory"
+    $file_alias = "${resource_prefix}_${name}_compose_file"
+    $env_file_alias = "${resource_prefix}_${name}_env_file"
 
     # Check if ensure is present to determine if the compose stack should be deployed or removed.
     if ($ensure == present) {
@@ -186,12 +194,12 @@ define docker::compose (
         # Treat URI-shaped input as a source so unsupported transports cannot become literal file content.
         if ($compose =~ /(?i:\A[a-z][a-z0-9+.-]*:\/\/)/) {
           # A source supplies the complete Compose document.
-          $compose_source = $compose
-          $compose_content = undef
+          $source = $compose
+          $content = undef
         } else {
           # Rendered or literal content is already available at compilation.
-          $compose_source = undef
-          $compose_content = $compose
+          $source = undef
+          $content = $compose
         }
 
         # Only plain strings can select a source; Sensitive environment values remain opaque.
@@ -221,8 +229,8 @@ define docker::compose (
         }
 
         # Accept either rendered content or a trusted source; downloaded checksums apply only to sources.
-        if (($compose_source == undef and $compose_content != undef and $compose_checksum == undef)
-          or ($compose_content == undef and $compose_source =~ /(?i:\A(?:https:\/\/|file:\/\/\/|puppet:\/\/\/))/)) {
+        if (($source == undef and $content != undef and $checksum == undef)
+          or ($content == undef and $source =~ /(?i:\A(?:https:\/\/|file:\/\/\/|puppet:\/\/\/))/)) {
           # Validate an optional environment source before creating any part of the Compose project.
           if ($env_source == undef or $env_source =~ /(?i:\A(?:https:\/\/|file:\/\/\/|puppet:\/\/\/))/) {
             # Create a directory for docker-compose
@@ -270,41 +278,44 @@ define docker::compose (
                 mode    => '0600',
                 require => File[$project_directory],
               }
-              $compose_env_command = " --env-file ${env_file}"
-              $compose_require = File[$env_file]
+              $env_command = " --env-file ${env_file}"
+              $project_prerequisite = File[$env_file]
               $env_monitoring = $env_file
             } else {
               # Run Compose without an environment-file argument or environment-file monitoring dependency.
-              $compose_env_command = ''
-              $compose_require = File[$project_directory]
+              $env_command = ''
+              $project_prerequisite = File[$project_directory]
               $env_monitoring = undef
             }
 
             # Normalize the compose checksum to lowercase if provided, otherwise leave it as undef.
-            $compose_checksum_value = $compose_checksum ? {
+            $checksum_value = $checksum ? {
               undef   => undef,
-              default => $compose_checksum.downcase(),
+              default => $checksum.downcase(),
             }
 
             # Validate Compose content with the project's effective environment before publishing the file.
-            $compose_config_command = "/usr/bin/docker compose --project-directory ${project_directory}${compose_env_command} --file % config --quiet" # lint:ignore:140chars
+            $config_command = "/usr/bin/docker compose --project-directory ${project_directory}${env_command} --file % config --quiet" # lint:ignore:140chars
+
+            # Reuse the package titles in installation and dependency declarations.
+            $plugin_package = 'docker-compose-plugin'
 
             # Validate sourced or rendered Compose content before it is promoted into the project directory.
-            file { $compose_file:
+            file { $file:
               ensure         => file,
-              path           => $compose_file,
-              alias          => $compose_file_alias,
-              content        => $compose_content,
-              source         => $compose_source,
+              path           => $file,
+              alias          => $file_alias,
+              content        => $content,
+              source         => $source,
               checksum       => 'sha256',
-              checksum_value => $compose_checksum_value,
-              validate_cmd   => $compose_config_command,
+              checksum_value => $checksum_value,
+              validate_cmd   => $config_command,
               owner          => 'root',
               group          => 'root',
               mode           => '0600',
               require        => [
-                $compose_require,
-                Package['docker-compose-plugin'],
+                $project_prerequisite,
+                Package[$plugin_package],
               ],
             }
 
@@ -324,15 +335,16 @@ define docker::compose (
             # Create the Compose unit only when the shared systemd class is available.
             if (defined(Class['basic_settings::systemd'])) {
               # Keep the orchestration commands with the service that starts and stops the stack.
-              $service_name = "docker-compose-${name}"
-              $service_packages = ['docker', 'docker-compose-plugin']
-              $compose_up_command = "/usr/bin/docker compose --project-name ${name} --project-directory ${project_directory}${compose_env_command} --file ${compose_file} up --detach --remove-orphans --pull ${pull}" # lint:ignore:140chars
-              $compose_stop_arguments = $compose_stop_action ? {
-                'stop'  => 'stop',
+              $service_name = "${file_basename}-${name}"
+              $service_packages = [$engine_name, $plugin_package]
+              $up_command = "/usr/bin/docker compose --project-name ${name} --project-directory ${project_directory}${env_command} --file ${file} up --detach --remove-orphans --pull ${pull}" # lint:ignore:140chars
+
+              $stop_arguments = $stop_action ? {
+                'stop'  => $stop_action,
                 default => 'down --remove-orphans',
               }
-              $compose_stop_command = "/usr/bin/docker compose --project-name ${name} --project-directory ${project_directory}${compose_env_command} --file ${compose_file} ${compose_stop_arguments}" # lint:ignore:140chars
-              $exec_stop_commands = concat($stop_pre_commands, [$compose_stop_command])
+              $stop_command = "/usr/bin/docker compose --project-name ${name} --project-directory ${project_directory}${env_command} --file ${file} ${stop_arguments}" # lint:ignore:140chars
+              $exec_stop_commands = concat($stop_pre_commands, [$stop_command])
 
               # Omit the directive entirely unless the caller needs actions after Compose starts.
               $service_start_post = $start_post_commands.empty ? {
@@ -345,32 +357,35 @@ define docker::compose (
                 # Refresh an active stack when its Compose file changes and no environment file is configured.
                 $service_require_base = [
                   Package[$service_packages],
-                  File[$compose_file],
+                  File[$file],
                 ]
                 $service_subscribe = [
-                  File[$compose_file],
+                  File[$file],
                 ]
               } else {
                 # Refresh an active stack only after both Compose and environment files are managed.
                 $service_require_base = [
                   Package[$service_packages],
-                  File[$env_file, $compose_file],
+                  File[$env_file, $file],
                 ]
-                $service_subscribe = File[$env_file, $compose_file]
+                $service_subscribe = File[$env_file, $file]
               }
               $service_require = concat($service_require_base, $project_directory_resources)
 
               # Use the shared reload for unit changes without containing it in this class.
               include basic_settings::systemd::reload
 
+              # Order the service after the same network target that it requests.
+              $network_online_target = 'network-online.target'
+
               # Manage the compose stack as a root-run orchestration service for the Docker daemon.
               basic_settings::systemd::service { $service_name:
                 description        => "Docker Compose stack ${name}",
                 monitoring_enable  => $docker::monitoring_enable,
                 monitoring_package => $monitoring_package,
-                service_subscribe  => $service_subscribe,
+                subscriptions      => $service_subscribe,
                 service            => stdlib::merge($service_start_post, {
-                  'ExecStart'               => $compose_up_command,
+                  'ExecStart'               => $up_command,
                   'ExecStop'                => $exec_stop_commands,
                   'LockPersonality'         => 'true',
                   'MemoryDenyWriteExecute'  => 'true',
@@ -395,9 +410,9 @@ define docker::compose (
                   'WorkingDirectory'        => $project_directory,
                 }, $systemd_service),
                 unit               => stdlib::merge($unit_failure, {
-                    'After'    => ['docker.service', 'network-online.target'],
-                    'Requires' => 'docker.service',
-                    'Wants'    => 'network-online.target',
+                    'After'    => ["${engine_name}.service", $network_online_target],
+                    'Requires' => "${engine_name}.service",
+                    'Wants'    => $network_online_target,
                 }, $systemd_unit),
                 enable             => false,
                 require            => $service_require,
@@ -421,7 +436,7 @@ define docker::compose (
             # Schedule enabled database backups for the validated Compose project.
             if ($backup_enabled) {
               docker::compose::backup { $name:
-                backup_service    => $backup_service,
+                service           => $backup_service,
                 on_calendar       => $backup_database_on_calendar,
                 project_directory => $project_directory,
                 retention_days    => $backup_database_retention_days,
@@ -435,7 +450,7 @@ define docker::compose (
                 project_directory              => $project_directory,
                 backup_database_type           => $backup_database_type,
                 backup_database_retention_days => $backup_database_retention_days,
-                compose_files                  => [$compose_file],
+                compose_files                  => [$file],
                 detail_limit                   => $monitoring_detail_limit,
                 env_file                       => $env_monitoring,
                 expected_exited                => $monitoring_expected_exited,
@@ -447,7 +462,7 @@ define docker::compose (
                 project_name                   => $name,
                 starting_grace                 => $monitoring_starting_grace,
                 timeout                        => $monitoring_timeout,
-                require                        => File[$compose_file],
+                require                        => File[$file],
               }
             }
           } else {
@@ -467,6 +482,6 @@ define docker::compose (
       }
     }
   } else {
-    fail('docker::compose requires the docker class and a title starting with a letter or digit, using letters, digits, dots, underscores or hyphens.') # lint:ignore:140chars
+    fail("docker::compose requires the ${engine_name} class and a title starting with a letter or digit, using letters, digits, dots, underscores or hyphens.") # lint:ignore:140chars
   }
 }

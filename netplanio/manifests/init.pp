@@ -17,9 +17,14 @@ class netplanio (
     'install_options' => ['--no-install-recommends', '--no-install-suggests'],
   })
 
+  # Share the names used by related resources and their dependencies.
+  $apply_exec = 'netplanio_apply'
+  $audit_key = 'netplanio'
+
   # Keep WiFi installation optional: present wifi resources realize this centrally owned package.
-  if (!defined(Package['wpasupplicant'])) {
-    @package { 'wpasupplicant':
+  $wpasupplicant_package = 'wpasupplicant'
+  if (!defined(Package[$wpasupplicant_package])) {
+    @package { $wpasupplicant_package:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
@@ -57,7 +62,7 @@ class netplanio (
   }
 
   # Command for triggering netplan config
-  exec { 'netplanio_apply':
+  exec { $apply_exec:
     command     => '/usr/sbin/netplan apply',
     refreshonly => true,
     require     => Package['netplan.io'],
@@ -66,16 +71,16 @@ class netplanio (
   # Remove cloud init file
   file { '/etc/netplan/50-cloud-init.yaml':
     ensure  => absent,
-    notify  => Exec['netplanio_apply'],
+    notify  => Exec[$apply_exec],
     require => Package['netplan.io'],
   }
 
   # Setup audit rules
   if (defined(Package['auditd'])) {
-    basic_settings::security::audit { 'netplanio':
+    basic_settings::security::audit { $audit_key:
       rules => [
-        '-a always,exit -F arch=b32 -F dir=/etc/netplan -F perm=wa -F key=netplanio',
-        '-a always,exit -F arch=b64 -F dir=/etc/netplan -F perm=wa -F key=netplanio',
+        "-a always,exit -F arch=b32 -F dir=/etc/netplan -F perm=wa -F key=${audit_key}",
+        "-a always,exit -F arch=b64 -F dir=/etc/netplan -F perm=wa -F key=${audit_key}",
       ],
       order => 20,
     }

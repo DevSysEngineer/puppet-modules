@@ -26,8 +26,16 @@ class basic_settings::packages::node (
   Boolean             $enable,
   Integer             $version     = 20,
 ) {
+  # Share the names used by related resources and their dependencies.
+  $apt_name = 'apt'
+  $runtime_name = 'node'
+  $nodejs_name = 'nodejs'
+  $package_node_key_name = 'package_node_key'
+  $package_node_source_file_title = 'package_node_source'
+  $package_node_source_reload_exec = 'package_node_source_reload'
+
   # Provide the shell and source-list tools on both installation and removal paths.
-  $source_packages = ['apt', 'coreutils', 'dash']
+  $source_packages = [$apt_name, 'coreutils', 'dash']
   stdlib::ensure_packages($source_packages, {
     'ensure'          => 'installed',
     'install_options' => ['--no-install-recommends', '--no-install-suggests'],
@@ -36,32 +44,32 @@ class basic_settings::packages::node (
   # Check if we need newer format for APT
   if ($deb_version == '822') {
     # Use the .sources filename for a deb822 repository definition.
-    $file = '/etc/apt/sources.list.d/nodesource.sources'
-    $alternative = '/etc/apt/sources.list.d/nodesource.list'
+    $file = "/etc/${apt_name}/sources.list.d/nodesource.sources"
+    $alternative = "/etc/${apt_name}/sources.list.d/nodesource.list"
   } else {
     # Use the .list filename for a one-line APT repository definition.
-    $file = '/etc/apt/sources.list.d/nodesource.list'
-    $alternative = '/etc/apt/sources.list.d/nodesource.sources'
+    $file = "/etc/${apt_name}/sources.list.d/nodesource.list"
+    $alternative = "/etc/${apt_name}/sources.list.d/nodesource.sources"
   }
 
   # Remove the unused source format before applying the selected source and refreshing APT.
   file { $alternative:
     ensure  => absent,
     require => Package[$source_packages],
-    before  => File['package_node_source'],
-    notify  => Exec['package_node_source_reload'],
+    before  => File[$package_node_source_file_title],
+    notify  => Exec[$package_node_source_reload_exec],
   }
 
   # Set repository and permission-helper paths.
   $key = '/usr/share/keyrings/nodesource.gpg'
-  $npm_permission_helper_path = '/usr/local/lib/puppet/package-node-npm-permissions'
+  $npm_permission_helper_path = "/usr/local/lib/puppet/package-${runtime_name}-npm-permissions"
 
   # Escape managed paths before shell commands and guards use them.
   $key_shell = stdlib::shell_escape($key)
   $npm_permission_helper_path_shell = stdlib::shell_escape($npm_permission_helper_path)
 
   # Refresh the APT cache only after the managed repo state changes.
-  exec { 'package_node_source_reload':
+  exec { $package_node_source_reload_exec:
     command     => '/usr/bin/apt-get update',
     refreshonly => true,
     require     => Package[$source_packages],
@@ -78,7 +86,7 @@ class basic_settings::packages::node (
     $repository_required_packages = concat($source_packages, $repository_packages)
 
     # The nodejs group is the local authorization boundary for running npm and npx without giving package-management rights.
-    group { 'nodejs':
+    group { $nodejs_name:
       ensure => present,
       system => true,
     }
@@ -86,40 +94,40 @@ class basic_settings::packages::node (
     # Get source
     if ($deb_version == '822') {
       # Render the selected repository and signing key in deb822 format.
-      $source = "Types: deb\nURIs: https://deb.nodesource.com/node_${version}.x\nSuites: nodistro\nComponents: main\nSigned-By:${key}\n"
+      $source = "Types: deb\nURIs: https://deb.nodesource.com/${runtime_name}_${version}.x\nSuites: nodistro\nComponents: main\nSigned-By:${key}\n"
     } else {
       # Render the selected repository and signing key in one-line APT format.
-      $source = "deb [signed-by=${key}] https://deb.nodesource.com/node_${version}.x nodistro main\n"
+      $source = "deb [signed-by=${key}] https://deb.nodesource.com/${runtime_name}_${version}.x nodistro main\n"
     }
 
     # Manage the NodeSource APT source explicitly instead of executing an upstream shell bootstrap.
-    file { 'package_node_source':
+    file { $package_node_source_file_title:
       ensure  => file,
       path    => $file,
       owner   => 'root',
       group   => 'root',
       mode    => '0644',
       content => "# Managed by puppet\n${source}",
-      notify  => Exec['package_node_source_reload'],
+      notify  => Exec[$package_node_source_reload_exec],
       require => Package[$source_packages],
     }
 
     # Download and install the repository signing key in a dedicated keyring file.
-    exec { 'package_node_key':
+    exec { $package_node_key_name:
       provider => shell,
       command  => "/usr/bin/curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor | tee ${key_shell} >/dev/null; chmod 644 ${key_shell}", # lint:ignore:140chars
       unless   => "test -e ${key_shell}",
-      notify   => Exec['package_node_source_reload'],
+      notify   => Exec[$package_node_source_reload_exec],
       require  => Package[$repository_required_packages],
     }
 
     # Install Node.js only after the managed source and key have been applied.
-    package { 'nodejs':
+    package { $nodejs_name:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
       require         => [
-        File['package_node_source'],
-        Exec['package_node_key', 'package_node_source_reload'],
+        File[$package_node_source_file_title],
+        Exec[$package_node_key_name, $package_node_source_reload_exec],
       ],
     }
 
@@ -155,12 +163,12 @@ class basic_settings::packages::node (
     }
 
     # Keep the npm package tree root-owned while granting the nodejs group only read and execute access needed by npm and npx.
-    exec { 'package_node_npm_permissions':
+    exec { "package_${runtime_name}_npm_permissions":
       command => $npm_permission_helper_path_shell,
       unless  => "${npm_permission_helper_path_shell} --check",
       require => [
-        Group['nodejs'],
-        Package['nodejs'],
+        Group[$nodejs_name],
+        Package[$nodejs_name],
         File[$npm_permission_helper_path],
       ],
     }
@@ -170,21 +178,21 @@ class basic_settings::packages::node (
 
     # Setup audit rules
     if (defined(Package['auditd'])) {
-      basic_settings::security::audit { 'node':
+      basic_settings::security::audit { $runtime_name:
         rule_suspicious_packages => $suspicious_packages,
       }
     }
   } else {
     # Remove repository files only after APT and the Node.js removal resource.
-    $removal_packages = ['apt', 'nodejs']
+    $removal_packages = [$apt_name, $nodejs_name]
 
     # Remove nodejs package
-    package { 'nodejs':
+    package { $nodejs_name:
       ensure => purged,
     }
 
     # Preserve package removal before cleaning either repository format.
-    Package['nodejs'] -> File[$alternative]
+    Package[$nodejs_name] -> File[$alternative]
 
     # Remove the local npm permission helper when Node.js package management is disabled.
     file { $npm_permission_helper_path:
@@ -192,18 +200,18 @@ class basic_settings::packages::node (
     }
 
     # Remove the managed NodeSource repo file when the feature is disabled.
-    file { 'package_node_source':
+    file { $package_node_source_file_title:
       ensure  => absent,
       path    => $file,
-      notify  => Exec['package_node_source_reload'],
+      notify  => Exec[$package_node_source_reload_exec],
       require => Package[$removal_packages],
     }
 
     # Remove the matching keyring so the disabled repo leaves no trusted signing material behind.
-    file { 'package_node_key':
+    file { $package_node_key_name:
       ensure  => absent,
       path    => $key,
-      notify  => Exec['package_node_source_reload'],
+      notify  => Exec[$package_node_source_reload_exec],
       require => Package[$removal_packages],
     }
   }

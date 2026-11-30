@@ -30,6 +30,9 @@ define naemon::host (
   Enum['present', 'absent'] $ensure   = present,
   Optional[String]          $friendly = undef,
 ) {
+  # Use the service names consistently in configuration and resource references.
+  $service_name = 'naemon'
+
   # Require the Naemon parent before writing a host definition into its configuration tree.
   if (defined(Class['naemon'])) {
     # Create host file
@@ -39,10 +42,10 @@ define naemon::host (
       group   => $naemon::webserver_gid,
       mode    => '0600',
       content => template('naemon/host.cfg'),
-      notify  => Service['naemon'],
+      notify  => Service[$service_name],
       require => File[$naemon::config_dir],
     }
   } else {
-    fail('The naemon class must be included before using the naemon::host defined type.')
+    fail("The ${service_name} class must be included before using the naemon::host defined type.")
   }
 }

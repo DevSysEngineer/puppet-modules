@@ -35,6 +35,9 @@ class php8::fpm (
   Hash             $ini_settings = {},
   Optional[String] $pidfile      = undef,
 ) {
+  # Share the names used by related resources and their dependencies.
+  $runtime_prefix = 'php8'
+
   # Require the PHP parent before configuring its FPM service.
   if (defined(Class['php8'])) {
     # Merge given init settings with default settings
@@ -58,7 +61,7 @@ class php8::fpm (
       # Get correct pid file
       if ($pidfile == undef) {
         # Keep the FPM PID file distinct for the selected PHP minor version.
-        $correct_pidfile = "/run/php/php8.${minor_version}-fpm.pid"
+        $correct_pidfile = "/run/php/${runtime_prefix}.${minor_version}-fpm.pid"
       } else {
         # Preserve the caller's FPM PID-file path.
         $correct_pidfile = $pidfile
@@ -67,7 +70,7 @@ class php8::fpm (
       # Get correct error file
       if ($errorlog == undef) {
         # Keep the FPM error log distinct for the selected PHP minor version.
-        $correct_errorlog = "/var/log/php8.${minor_version}-fpm.log"
+        $correct_errorlog = "/var/log/${runtime_prefix}.${minor_version}-fpm.log"
       } else {
         # Preserve the caller's FPM error-log path.
         $correct_errorlog = $errorlog
@@ -90,7 +93,7 @@ class php8::fpm (
       $service_enable = $service_integrated ? { true => false, default => true }
 
       # Manage FPM after its package is installed, preserving the existing integrated lifecycle.
-      service { "php8.${minor_version}-fpm":
+      service { "${runtime_prefix}.${minor_version}-fpm":
         ensure  => $service_ensure,
         enable  => $service_enable,
         require => Package["php8.${minor_version}-fpm"],
@@ -108,8 +111,11 @@ class php8::fpm (
         # Use the shared reload for unit changes without containing it in this class.
         include basic_settings::systemd::reload
 
+        # Use the same exec titles in refresh and ordering relationships.
+        $systemd_daemon_reload_exec = 'systemd_daemon_reload'
+
         # Load changed units before managing this service.
-        Exec['systemd_daemon_reload'] -> Service["php8.${minor_version}-fpm"]
+        Exec[$systemd_daemon_reload_exec] -> Service["${runtime_prefix}.${minor_version}-fpm"]
 
         # Set PHP-FPM service hardening explicitly, even when newer distro units already ship these settings.
         $default_service = {
@@ -132,14 +138,17 @@ class php8::fpm (
 
         # Check if nginx class exists
         if ($nginx_enable) {
+          # Share the names used by related resources and their dependencies.
+          $nginx_name = 'nginx'
+
           # Create drop in for nginx service
-          basic_settings::systemd::drop_in { 'nginx_php_dependency':
-            target_unit => 'nginx.service',
+          basic_settings::systemd::drop_in { "${nginx_name}_php_dependency":
+            target_unit => "${nginx_name}.service",
             unit        => {
-              'After'   => "php8.${minor_version}-fpm.service",
-              'BindsTo' => "php8.${minor_version}-fpm.service",
+              'After'   => "${runtime_prefix}.${minor_version}-fpm.service",
+              'BindsTo' => "${runtime_prefix}.${minor_version}-fpm.service",
             },
-            require     => Package['nginx'],
+            require     => Package[$nginx_name],
           }
 
           # Set service
@@ -163,20 +172,20 @@ class php8::fpm (
         }
 
         # Create drop in for PHP FPM service
-        basic_settings::systemd::drop_in { "php8_${minor_version}_settings":
-          target_unit => "php8.${minor_version}-fpm.service",
+        basic_settings::systemd::drop_in { "${runtime_prefix}_${minor_version}_settings":
+          target_unit => "${runtime_prefix}.${minor_version}-fpm.service",
           unit        => $unit,
           service     => $service,
           require     => Package["php8.${minor_version}-fpm"],
-          before      => Exec['systemd_daemon_reload'],
+          before      => Exec[$systemd_daemon_reload_exec],
         }
 
         # Supply a startup path on baseline hosts without changing the existing Nginx dependency chain.
         if (!$nginx_enable and $systemd_target_enable) {
-          basic_settings::systemd::drop_in { "php8_${minor_version}_dependency":
+          basic_settings::systemd::drop_in { "${runtime_prefix}_${minor_version}_dependency":
             target_unit => "${basic_settings::systemd::cluster_id}-services.target",
             unit        => {
-              'BindsTo' => "php8.${minor_version}-fpm.service",
+              'BindsTo' => "${runtime_prefix}.${minor_version}-fpm.service",
             },
             require     => Basic_settings::Systemd::Target["${basic_settings::systemd::cluster_id}-services"],
           }
@@ -190,7 +199,7 @@ class php8::fpm (
         owner   => 'root',
         group   => 'root',
         mode    => '0600',
-        notify  => Service["php8.${minor_version}-fpm"],
+        notify  => Service["${runtime_prefix}.${minor_version}-fpm"],
         require => Package["php8.${minor_version}-fpm"],
       }
 
@@ -203,7 +212,7 @@ class php8::fpm (
         purge   => true,
         force   => true,
         recurse => true,
-        notify  => Service["php8.${minor_version}-fpm"],
+        notify  => Service["${runtime_prefix}.${minor_version}-fpm"],
         require => Package["php8.${minor_version}-fpm"],
       }
 
@@ -214,25 +223,25 @@ class php8::fpm (
         owner   => 'root',
         group   => 'root',
         mode    => '0600',
-        notify  => Service["php8.${minor_version}-fpm"],
+        notify  => Service["${runtime_prefix}.${minor_version}-fpm"],
         require => Package["php8.${minor_version}-fpm"],
       }
 
       # Register the existing FPM service check only when a monitoring backend is active.
       if ($monitoring_enable and $basic_settings::monitoring::package != 'none') {
-        basic_settings::monitoring::service { 'php8':
+        basic_settings::monitoring::service { $runtime_prefix:
           friendly => 'PHP8',
-          services => ["php8.${minor_version}-fpm"],
+          services => ["${runtime_prefix}.${minor_version}-fpm"],
         }
       }
 
       # Check if logrotate package exists
       if (defined(Package['logrotate'])) {
-        basic_settings::io::logrotate { "php8.${minor_version}-fpm":
-          path           => "/var/log/php8.${minor_version}-fpm.log",
+        basic_settings::io::logrotate { "${runtime_prefix}.${minor_version}-fpm":
+          path           => "/var/log/${runtime_prefix}.${minor_version}-fpm.log",
           frequency      => 'weekly',
           compress_delay => true,
-          rotate_post    => "if [ -x /usr/lib/php/php8.${minor_version}-fpm-reopenlogs ]; then\n\t\t/usr/lib/php/php8.${minor_version}-fpm-reopenlogs;\n\tfi", # lint:ignore:140chars
+          rotate_post    => "if [ -x /usr/lib/php/${runtime_prefix}.${minor_version}-fpm-reopenlogs ]; then\n\t\t/usr/lib/php/${runtime_prefix}.${minor_version}-fpm-reopenlogs;\n\tfi", # lint:ignore:140chars
         }
       }
     } else {
@@ -241,6 +250,6 @@ class php8::fpm (
       fail("php8::fpm ini_settings must not include module-managed PHP INI settings: ${reserved_ini_settings_text}.")
     }
   } else {
-    fail('The php8 class must be included before using the php8::fpm class type.')
+    fail("The ${runtime_prefix} class must be included before using the php8::fpm class type.")
   }
 }

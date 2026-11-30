@@ -13,7 +13,7 @@
 #   # Connect the Compose application to its public Nginx endpoint.
 #   docker::compose::proxy { 'example':
 #     compose     => 'puppet:///modules/profile/example/docker-compose.yml',
-#     proxy_port  => 9443,
+#     port        => 9443,
 #     server_name => 'example.org',
 #   }
 #
@@ -22,11 +22,11 @@
 #     compose             => 'puppet:///modules/profile/model-api/compose.yaml',
 #     server_name         => 'ai.example.org',
 #     http_enable         => false,
-#     proxy_routes        => {
+#     routes              => {
 #       '/llm/v1/' => { 'port' => 8000, 'uri' => '/v1/' },
 #       '/stt/v1/' => { 'port' => 8001, 'uri' => '/v1/' },
 #     },
-#     proxy_scheme        => 'http',
+#     scheme              => 'http',
 #     ssl_certificate     => '/etc/letsencrypt/live/ai.example.org/fullchain.pem',
 #     ssl_certificate_key => '/etc/letsencrypt/live/ai.example.org/privkey.pem',
 #   }
@@ -87,6 +87,12 @@
 #   An empty string manages an empty file; undef leaves the environment file unmanaged. Include a management comment
 #   in supplied content and source files.
 #
+# @param extra_directives
+#   Additional directives appended to the generated Nginx proxy location.
+#
+# @param host
+#   Local upstream host used by Nginx for `proxy_pass`. The default is `127.0.0.1`.
+#
 # @param http2_enable
 #   Enables HTTP/2 for the public HTTPS listener when certificates are present.
 #
@@ -127,46 +133,19 @@
 #   Shared Multipath TCP listener setting passed to `docker::proxy`. Defaults to `false`, which adds no override.
 #   See `nginx::server::multipath` for platform requirements and shared-socket behavior.
 #
+# @param port
+#   Optional upstream port for location /. Undef returns 404 there. A present proxy needs this or routes.
+#
 # @param project_directories
 #   Optional single-segment directories passed to `docker::compose` for creation below the Compose project directory.
 #   Values may override owner, group, and mode.
 #
-# @param proxy_extra_directives
-#   Additional directives appended to the generated Nginx proxy location.
-#
-# @param proxy_host
-#   Local upstream host used by Nginx for `proxy_pass`. The default is `127.0.0.1`.
-#
-# @param proxy_port
-#   Optional upstream port for location /. Undef returns 404 there. A present proxy needs this or proxy_routes.
-#
-# @param proxy_read_timeout
-#   Nginx proxy read timeout for long-lived requests and websocket sessions.
-#
-# @param proxy_routes
-#   Additional literal path prefixes mapped to { port => Integer, uri => Optional path }. Default {} adds none.
-#   Keys start with / and exclude the root path; use proxy_port for /. Paths accept letters, digits, /, _, ., ~ and -.
-#   Omit uri to preserve the request URI; set it to replace the matched prefix, including trailing-slash semantics.
-#   All routes share proxy_host, proxy_scheme, TLS verification, headers, timeouts and proxy_extra_directives.
-#   No regex locations or variable expansion are supported. Server access rules also cover every route.
-#
-# @param proxy_scheme
-#   Upstream scheme used by Nginx. The default is `https` so local proxy traffic is encrypted unless the caller
-#   explicitly opts out with `http`.
-#
-# @param proxy_ssl_trusted_certificate
-#   Optional CA bundle path for verifying HTTPS upstream certificates.
-#
-# @param proxy_ssl_verify
-#   Verifies HTTPS upstream certificates when `true`. The default is `false` so locally encrypted upstreams with
-#   self-signed certificates keep working.
-#
-# @param proxy_websocket
-#   Adds common websocket upgrade directives when `true`.
-#
 # @param pull
 #   Stack-wide image pull policy passed unchanged to `docker::compose`, default missing. Accepts always, missing and
 #   never; see `docker::compose` for startup prerequisites and update behavior.
+#
+# @param read_timeout
+#   Nginx proxy read timeout for long-lived requests and websocket sessions.
 #
 # @param referrer_policy
 #   Referrer-Policy header value passed to `nginx::server`.
@@ -174,6 +153,17 @@
 # @param reuseport
 #   Shared TCP and QUIC listener setting passed to `docker::proxy`. Defaults to `false`, which adds no override.
 #   See `nginx::server::reuseport` for shared-socket behavior.
+#
+# @param routes
+#   Additional literal path prefixes mapped to { port => Integer, uri => Optional path }. Default {} adds none.
+#   Keys start with / and exclude the root path; use port for /. Paths accept letters, digits, /, _, ., ~ and -.
+#   Omit uri to preserve the request URI; set it to replace the matched prefix, including trailing-slash semantics.
+#   All routes share host, scheme, TLS verification, headers, timeouts and extra_directives.
+#   No regex locations or variable expansion are supported. Server access rules also cover every route.
+#
+# @param scheme
+#   Upstream scheme used by Nginx. The default is `https` so local proxy traffic is encrypted unless the caller
+#   explicitly opts out with `http`.
 #
 # @param so_keepalive
 #   Shared TCP keepalive setting passed unchanged to `docker::proxy`. Defaults to `undef`, which adds no override.
@@ -193,6 +183,13 @@
 #
 # @param ssl_session_timeout
 #   TLS session timeout passed to `docker::proxy`. Defaults to `10m` (ten minutes).
+#
+# @param ssl_trusted_certificate
+#   Optional CA bundle path for verifying HTTPS upstream certificates.
+#
+# @param ssl_verify
+#   Verifies HTTPS upstream certificates when `true`. The default is `false` so locally encrypted upstreams with
+#   self-signed certificates keep working.
 #
 # @param start_post_commands
 #   Ordered ExecStartPost command lines passed unchanged to docker::compose. Defaults to [], adding no commands.
@@ -219,6 +216,9 @@
 # @param target
 #   `basic_settings::systemd` target suffix for the generated Compose service.
 #
+# @param websocket
+#   Adds common websocket upgrade directives when `true`.
+#
 # @param x_content_type_options
 #   X-Content-Type-Options header value passed to `nginx::server`.
 #
@@ -242,6 +242,8 @@ define docker::compose::proxy (
   Array[String]                                $directives                     = [],
   Enum['present', 'absent']                    $ensure                         = present,
   Optional[Variant[String, Sensitive[String]]] $env                            = undef,
+  Array[String]                                $extra_directives               = [],
+  Pattern[/\A[^\r\n]+\z/]                      $host                           = '127.0.0.1',
   Boolean                                      $http2_enable                   = true,
   Boolean                                      $http3_enable                   = true,
   Boolean                                      $http_enable                    = true,
@@ -255,35 +257,33 @@ define docker::compose::proxy (
   Integer                                      $monitoring_starting_grace      = 300,
   Integer                                      $monitoring_timeout             = 60,
   Boolean                                      $multipath                      = false,
+  Optional[Integer[1, 65535]]                  $port                           = undef,
   Hash[Pattern[/\A[A-Za-z0-9_.-]+\z/], Struct[{
         Optional[owner] => String[1],
         Optional[group] => String[1],
         Optional[mode]  => Pattern[/\A[0-7]{4}\z/],
   }]]                                          $project_directories            = {},
-  Array[String]                                $proxy_extra_directives         = [],
-  Pattern[/\A[^\r\n]+\z/]                      $proxy_host                     = '127.0.0.1',
-  Optional[Integer[1, 65535]]                  $proxy_port                     = undef,
-  Pattern[/\A[^\r\n]+\z/]                      $proxy_read_timeout             = '86400',
-  Docker::ProxyRoutes                          $proxy_routes                   = {},
-  Enum['http', 'https']                        $proxy_scheme                   = 'https',
-  Optional[String]                             $proxy_ssl_trusted_certificate  = undef,
-  Boolean                                      $proxy_ssl_verify               = false,
-  Boolean                                      $proxy_websocket                = true,
   Enum['always', 'missing', 'never']           $pull                           = 'missing',
+  Pattern[/\A[^\r\n]+\z/]                      $read_timeout                   = '86400',
   Variant[Boolean, String]                     $referrer_policy                = true,
   Boolean                                      $reuseport                      = false,
+  Docker::ProxyRoutes                          $routes                         = {},
+  Enum['http', 'https']                        $scheme                         = 'https',
   Optional[String]                             $so_keepalive                   = undef,
   Optional[String]                             $ssl_certificate                = undef,
   Optional[String]                             $ssl_certificate_key            = undef,
   Optional[String]                             $ssl_certificate_trusted        = undef,
   String                                       $ssl_session_cache              = 'shared:SSL:10m',
   String                                       $ssl_session_timeout            = '10m',
+  Optional[String]                             $ssl_trusted_certificate        = undef,
+  Boolean                                      $ssl_verify                     = false,
   Array[Pattern[/\A[^\r\n]+\z/]]               $start_post_commands            = [],
   Array[Pattern[/\A[^\r\n]+\z/]]               $stop_pre_commands              = [],
   Variant[Boolean, String]                     $strict_transport_security      = true,
   Hash                                         $systemd_service                = {},
   Hash                                         $systemd_unit                   = {},
   String                                       $target                         = 'services',
+  Boolean                                      $websocket                      = true,
   Variant[Boolean, String]                     $x_content_type_options         = true,
   Variant[Boolean, String]                     $x_frame_options                = true,
 ) {
@@ -296,9 +296,9 @@ define docker::compose::proxy (
       backup_database_retention_days => $backup_database_retention_days,
       backup_database_type           => $backup_database_type,
       backup_service                 => $backup_service,
-      compose_checksum               => $compose_checksum,
+      checksum                       => $compose_checksum,
       compose                        => $compose,
-      compose_stop_action            => $compose_stop_action,
+      stop_action                    => $compose_stop_action,
       env                            => $env,
       monitoring_detail_limit        => $monitoring_detail_limit,
       monitoring_expected_exited     => $monitoring_expected_exited,
@@ -321,38 +321,38 @@ define docker::compose::proxy (
     # Create the public proxy only for deployed stacks.
     if ($ensure == present) {
       docker::proxy { $name:
-        server_name                   => $server_name,
-        backlog                       => $backlog,
-        client_max_body_size          => $client_max_body_size,
-        content_security_policy       => $content_security_policy,
-        deferred                      => $deferred,
-        directives                    => $directives,
-        http2_enable                  => $http2_enable,
-        http3_enable                  => $http3_enable,
-        http_enable                   => $http_enable,
-        https_force                   => $https_force,
-        multipath                     => $multipath,
-        proxy_extra_directives        => $proxy_extra_directives,
-        proxy_host                    => $proxy_host,
-        proxy_port                    => $proxy_port,
-        proxy_read_timeout            => $proxy_read_timeout,
-        proxy_routes                  => $proxy_routes,
-        proxy_scheme                  => $proxy_scheme,
-        proxy_ssl_trusted_certificate => $proxy_ssl_trusted_certificate,
-        proxy_ssl_verify              => $proxy_ssl_verify,
-        proxy_websocket               => $proxy_websocket,
-        referrer_policy               => $referrer_policy,
-        reuseport                     => $reuseport,
-        so_keepalive                  => $so_keepalive,
-        ssl_certificate               => $ssl_certificate,
-        ssl_certificate_key           => $ssl_certificate_key,
-        ssl_certificate_trusted       => $ssl_certificate_trusted,
-        ssl_session_cache             => $ssl_session_cache,
-        ssl_session_timeout           => $ssl_session_timeout,
-        strict_transport_security     => $strict_transport_security,
-        x_content_type_options        => $x_content_type_options,
-        x_frame_options               => $x_frame_options,
-        require                       => Docker::Compose[$name],
+        server_name               => $server_name,
+        backlog                   => $backlog,
+        client_max_body_size      => $client_max_body_size,
+        content_security_policy   => $content_security_policy,
+        deferred                  => $deferred,
+        directives                => $directives,
+        http2_enable              => $http2_enable,
+        http3_enable              => $http3_enable,
+        http_enable               => $http_enable,
+        https_force               => $https_force,
+        multipath                 => $multipath,
+        extra_directives          => $extra_directives,
+        host                      => $host,
+        port                      => $port,
+        read_timeout              => $read_timeout,
+        routes                    => $routes,
+        scheme                    => $scheme,
+        ssl_trusted_certificate   => $ssl_trusted_certificate,
+        ssl_verify                => $ssl_verify,
+        websocket                 => $websocket,
+        referrer_policy           => $referrer_policy,
+        reuseport                 => $reuseport,
+        so_keepalive              => $so_keepalive,
+        ssl_certificate           => $ssl_certificate,
+        ssl_certificate_key       => $ssl_certificate_key,
+        ssl_certificate_trusted   => $ssl_certificate_trusted,
+        ssl_session_cache         => $ssl_session_cache,
+        ssl_session_timeout       => $ssl_session_timeout,
+        strict_transport_security => $strict_transport_security,
+        x_content_type_options    => $x_content_type_options,
+        x_frame_options           => $x_frame_options,
+        require                   => Docker::Compose[$name],
       }
     }
   } else {

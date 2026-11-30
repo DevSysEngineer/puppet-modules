@@ -40,14 +40,18 @@ define rabbitmq::management::binding (
     $vhost_option_shell = stdlib::shell_escape("--vhost=${vhost}")
     $source_arg_shell = stdlib::shell_escape("source=${source}")
     $destination_arg_shell = stdlib::shell_escape("destination=${destination}")
-    $binding_pattern_shell = stdlib::shell_escape("|${source}|${destination}|")
+    $pattern_shell = stdlib::shell_escape("|${source}|${destination}|")
 
     # Share the text-processing prerequisites across binding operations.
-    $binding_packages = ['coreutils', 'grep']
+    $packages = ['coreutils', 'grep']
 
     # Set commands
-    $find = "/usr/sbin/rabbitmqadmin --config ${admin_config_path_shell} ${vhost_option_shell} list bindings source destination | /usr/bin/tr -d '[:blank:]' | /usr/bin/grep ${binding_pattern_shell}" # lint:ignore:140chars
+    $find = "/usr/sbin/rabbitmqadmin --config ${admin_config_path_shell} ${vhost_option_shell} list bindings source destination | /usr/bin/tr -d '[:blank:]' | /usr/bin/grep ${pattern_shell}" # lint:ignore:140chars
     $delete = "/usr/sbin/rabbitmqadmin --config ${admin_config_path_shell} delete binding ${source_arg_shell} ${destination_arg_shell}"
+
+    # Use the same exec titles in refresh and ordering relationships.
+    $admin_cli_exec = 'rabbitmq_management_admin_cli'
+    $binding = 'rabbitmq_management_binding'
 
     case $ensure {
       'present': {
@@ -63,10 +67,14 @@ define rabbitmq::management::binding (
         # Set create command
         $create = "/usr/sbin/rabbitmqadmin --config ${admin_config_path_shell} ${vhost_option_shell} declare binding ${source_arg_shell} ${destination_arg_shell}" # lint:ignore:140chars
 
+        # Use the same exec titles in refresh and ordering relationships.
+        $vhost_exec_prefix = 'rabbitmq_management_vhost'
+        $routing_key_name = 'routing_key'
+
         # Add a routing-key argument only when the caller supplied one.
         if ($routing_key != undef) {
           # Escape the optional routing key argument before appending it to rabbitmqadmin.
-          $routing_key_arg_shell = stdlib::shell_escape("routing_key=${routing_key}")
+          $routing_key_arg_shell = stdlib::shell_escape("${routing_key_name}=${routing_key}")
           $create_correct = "${create} ${routing_key_arg_shell}"
         } else {
           # Keep the supplied binding command when no routing key needs to be appended.
@@ -74,37 +82,37 @@ define rabbitmq::management::binding (
         }
 
         # Create binding
-        exec { "rabbitmq_management_binding_${name}":
+        exec { "${binding}_${name}":
           command => $create_correct,
           unless  => $find,
           require => [
-            Package[$binding_packages],
-            Exec['rabbitmq_management_admin_cli', "rabbitmq_management_vhost_${vhost_name}"],
+            Package[$packages],
+            Exec[$admin_cli_exec, "${vhost_exec_prefix}_${vhost_name}"],
           ],
         }
 
         # Check if routing key of the binding is the same
         if ($routing_key != undef) {
           # Escape the routing key check pattern before passing it to grep.
-          $binding_routing_key_pattern_shell = stdlib::shell_escape("|${source}|${destination}|${routing_key}|")
-          exec { "rabbitmq_management_binding_${name}_routing_key":
+          $routing_key_pattern_shell = stdlib::shell_escape("|${source}|${destination}|${routing_key}|")
+          exec { "${binding}_${name}_${routing_key_name}":
             command => "${delete} && ${create_correct}",
-            unless  => "/usr/sbin/rabbitmqadmin --config ${admin_config_path_shell} ${vhost_option_shell} list bindings source destination routing_key | /usr/bin/tr -d '[:blank:]' | /usr/bin/grep ${binding_routing_key_pattern_shell}", # lint:ignore:140chars
+            unless  => "/usr/sbin/rabbitmqadmin --config ${admin_config_path_shell} ${vhost_option_shell} list bindings source destination ${routing_key_name} | /usr/bin/tr -d '[:blank:]' | /usr/bin/grep ${routing_key_pattern_shell}", # lint:ignore:140chars
             require => [
-              Package[$binding_packages],
-              Exec["rabbitmq_management_vhost_${vhost_name}"],
+              Package[$packages],
+              Exec["${vhost_exec_prefix}_${vhost_name}"],
             ],
           }
         }
       }
       'absent': {
         # Delete binding
-        exec { "rabbitmq_management_binding_${name}":
+        exec { "${binding}_${name}":
           onlyif  => $find,
           command => $delete,
           require => [
-            Package[$binding_packages],
-            Exec['rabbitmq_management_admin_cli'],
+            Package[$packages],
+            Exec[$admin_cli_exec],
           ],
         }
       }

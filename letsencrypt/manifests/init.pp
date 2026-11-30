@@ -30,8 +30,11 @@ class letsencrypt (
     'install_options' => ['--no-install-recommends', '--no-install-suggests'],
   })
 
+  # Share the names used by related resources and their dependencies.
+  $certbot_name = 'certbot'
+
   # Share guard prerequisites with certificate creation and removal through the Certbot package.
-  package { 'certbot':
+  package { $certbot_name:
     ensure          => installed,
     install_options => ['--no-install-recommends', '--no-install-suggests'],
     require         => Package[$required_packages],
@@ -55,12 +58,12 @@ class letsencrypt (
 
     # Create drop in for certbot service
     basic_settings::systemd::drop_in { 'letsencrypt_settings':
-      target_unit => 'certbot.service',
+      target_unit => "${certbot_name}.service",
       unit        => $unit,
       service     => {
         'Nice'         => "-${nice_level}",
       },
-      require     => Package['certbot'],
+      require     => Package[$certbot_name],
     }
   }
 
@@ -81,7 +84,7 @@ class letsencrypt (
 
   # Check if logrotate package exists
   if (defined(Package['logrotate'])) {
-    basic_settings::io::logrotate { 'certbot':
+    basic_settings::io::logrotate { $certbot_name:
       path      => '/var/log/letsencrypt/*.log',
       frequency => 'weekly',
     }
@@ -98,6 +101,6 @@ class letsencrypt (
     owner   => 'root',
     group   => 'root',
     mode    => '0600', # Only root
-    require => Package['certbot'],
+    require => Package[$certbot_name],
   }
 }

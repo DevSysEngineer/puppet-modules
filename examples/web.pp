@@ -17,6 +17,13 @@ node 'web-example.example.org' {
     require    => Class['basic_settings'],
   }
 
+  # Share the names used by related resources and their dependencies.
+  $app_name = 'app'
+  $nginx_package = 'nginx'
+  $php_fpm_app = 'php-fpm-app'
+  $responsible_disclosure = 'responsible-disclosure'
+  $www_data = 'www-data'
+
   # Configure shared TLS, worker limits and security contact defaults for the webserver.
   class { 'nginx':
     events_directives               => ['worker_connections 4096;'],
@@ -26,14 +33,14 @@ node 'web-example.example.org' {
     keepalive_timeout               => '75s',
     limit_file                      => 20000,
     nice_level                      => 10,
-    package                         => 'nginx',
-    run_group                       => 'www-data',
-    run_user                        => 'www-data',
+    package                         => $nginx_package,
+    run_group                       => $www_data,
+    run_user                        => $www_data,
     securitytxt_contacts            => ['mailto:security@example.org'],
     securitytxt_enable              => true,
     securitytxt_encryption          => 'https://example.org/pgp-key.txt',
     securitytxt_expires_days        => 365,
-    securitytxt_policy              => 'https://example.org/responsible-disclosure',
+    securitytxt_policy              => "https://example.org/${responsible_disclosure}",
     securitytxt_preferred_languages => ['nl', 'en'],
     server_names_hash_bucket_size   => 64,
     ssl_prefer_server_ciphers       => true,
@@ -46,9 +53,9 @@ node 'web-example.example.org' {
   }
 
   # Request one certificate covering both public application names.
-  letsencrypt::certificate { 'app.example.org':
-    domains => ['app.example.org', 'www.app.example.org'],
-    plugin  => 'nginx',
+  letsencrypt::certificate { "${app_name}.example.org":
+    domains => ["${app_name}.example.org", "www.${app_name}.example.org"],
+    plugin  => $nginx_package,
     require => Class['letsencrypt'],
   }
 
@@ -106,35 +113,35 @@ node 'web-example.example.org' {
     },
     pidfile      => '/run/php/php8.3-fpm.pid',
     require      => [
-      Package['nginx'],
+      Package[$nginx_package],
       Class['php8'],
     ],
   }
 
   # Create the application pool and socket used by its Nginx vhost.
-  php8::fpm::pool { 'app':
-    group                => 'www-data',
-    listen               => '/run/php/php-fpm-app.sock',
-    listen_group         => 'www-data',
+  php8::fpm::pool { $app_name:
+    group                => $www_data,
+    listen               => "/run/php/${php_fpm_app}.sock",
+    listen_group         => $www_data,
     listen_mode          => '0660',
-    listen_user          => 'www-data',
+    listen_user          => $www_data,
     pm                   => 'dynamic',
     pm_max_children      => 20,
     pm_max_requests      => 500,
     pm_max_spare_servers => 6,
     pm_min_spare_servers => 2,
     pm_start_servers     => 4,
-    user                 => 'www-data',
+    user                 => $www_data,
     require              => Package['php8.3-fpm'],
   }
 
   # Main and redirect TLS registrations share check_nginx_cert; certificate paths are read from Nginx at runtime.
   # The monitoring helper warns below 30 days and reports critical below 14 days.
   # Deploy errors/unavailable.html below this vhost's docroot as a static file readable by the Nginx worker.
-  nginx::server { 'app.example.org':
+  nginx::server { "${app_name}.example.org":
     client_max_body_size      => '32m',
     content_security_policy   => "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'",
-    docroot                   => '/var/www/app.example.org/public',
+    docroot                   => "/var/www/${app_name}.example.org/public",
     fastcgi_read_timeout      => 120,
     http2_enable              => true,
     http3_enable              => false,
@@ -142,21 +149,21 @@ node 'web-example.example.org' {
     https_enable              => true,
     https_force               => true,
     php_fpm_enable            => true,
-    php_fpm_uri               => 'unix:/run/php/php-fpm-app.sock',
+    php_fpm_uri               => "unix:/run/php/${php_fpm_app}.sock",
     referrer_policy           => 'same-origin',
     securitytxt_contacts      => ['mailto:security@example.org'],
-    securitytxt_policy        => 'https://example.org/responsible-disclosure',
-    server_name               => 'app.example.org www.app.example.org',
-    ssl_certificate           => '/etc/letsencrypt/live/app.example.org/fullchain.pem',
-    ssl_certificate_key       => '/etc/letsencrypt/live/app.example.org/privkey.pem',
-    ssl_certificate_trusted   => '/etc/letsencrypt/live/app.example.org/chain.pem',
+    securitytxt_policy        => "https://example.org/${responsible_disclosure}",
+    hostnames                 => "${app_name}.example.org www.${app_name}.example.org",
+    ssl_certificate           => "/etc/letsencrypt/live/${app_name}.example.org/fullchain.pem",
+    ssl_certificate_key       => "/etc/letsencrypt/live/${app_name}.example.org/privkey.pem",
+    ssl_certificate_trusted   => "/etc/letsencrypt/live/${app_name}.example.org/chain.pem",
     strict_transport_security => 'max-age=31536000; includeSubDomains',
     try_files                 => '$uri $uri/ /index.php?$query_string',
     unavailable_page          => 'errors/unavailable.html',
     x_content_type_options    => 'nosniff',
     x_frame_options           => 'SAMEORIGIN',
     require                   => [
-      Package['nginx'],
+      Package[$nginx_package],
       Class['php8::fpm'],
     ],
   }
@@ -167,8 +174,11 @@ node 'proxy-example.example.org' {
     securitytxt_contacts => ['mailto:security@example.org'],
   }
 
+  # Share the names used by related resources and their dependencies.
+  $app_proxy = 'app-proxy'
+
   # Proxy HTTPS and WebSocket traffic; backend outages use the shared Puppet-managed unavailable page.
-  nginx::server { 'app-proxy.example.org':
+  nginx::server { "${app_proxy}.example.org":
     access_log          => '/var/log/nginx/app_proxy_access.log combined buffer=32k flush=1m',
     docroot             => undef,
     error_log           => '/var/log/nginx/app_proxy_error.log',
@@ -196,9 +206,9 @@ node 'proxy-example.example.org' {
       },
     ],
     php_fpm_enable      => false,
-    server_name         => 'app-proxy.example.org',
-    ssl_certificate     => '/etc/letsencrypt/live/app-proxy.example.org/fullchain.pem',
-    ssl_certificate_key => '/etc/letsencrypt/live/app-proxy.example.org/privkey.pem',
+    hostnames           => "${app_proxy}.example.org",
+    ssl_certificate     => "/etc/letsencrypt/live/${app_proxy}.example.org/fullchain.pem",
+    ssl_certificate_key => "/etc/letsencrypt/live/${app_proxy}.example.org/privkey.pem",
     try_files           => false,
   }
 }

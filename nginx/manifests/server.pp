@@ -31,7 +31,7 @@
 # @example Static HTTPS vhost with secure defaults
 #   nginx::server { 'www.example.org':
 #     docroot             => '/var/www/www.example.org',
-#     server_name         => 'www.example.org',
+#     hostnames           => 'www.example.org',
 #     https_enable        => true,
 #     ssl_certificate     => '/etc/letsencrypt/live/www.example.org/fullchain.pem',
 #     ssl_certificate_key => '/etc/letsencrypt/live/www.example.org/privkey.pem',
@@ -40,7 +40,7 @@
 # @example Reverse proxy with an application-specific CSP
 #   nginx::server { 'app.example.org':
 #     docroot                 => undef,
-#     server_name             => 'app.example.org',
+#     hostnames               => 'app.example.org',
 #     try_files               => false,
 #     content_security_policy => "default-src 'self'; frame-ancestors 'none'",
 #     location_directives     => [
@@ -121,6 +121,10 @@
 # @param fastopen
 #   Shared TCP Fast Open queue length. Positive values contribute an override only when `basic_settings::kernel`
 #   is declared with `tcp_fastopen == 3`; other values or missing prerequisites omit the override.
+#
+# @param hostnames
+#   Space-separated Nginx `server_name` value. `undef` omits the directive and keeps the title fallback for
+#   security.txt; TLS monitoring then reports an unassessable target. Set a name to make the site reachable by name.
 #
 # @param http2_enable
 #   Enables HTTP/2 for HTTPS listeners when certificates are configured.
@@ -211,7 +215,7 @@
 #   Optional trusted certificate path for the redirect server.
 #
 # @param redirect_from
-#   Optional legacy host name that should redirect to the first `server_name`.
+#   Optional legacy host name that should redirect to the first `hostnames`.
 #
 # @param redirect_http_port
 #   Optional HTTP port for the redirect server.
@@ -267,10 +271,6 @@
 #
 # @param securitytxt_preferred_languages
 #   Optional vhost-specific Preferred-Languages list.
-#
-# @param server_name
-#   Space-separated Nginx `server_name` value. `undef` omits the directive and keeps the title fallback for
-#   security.txt; TLS monitoring then reports an unassessable target. Set a name to make the site reachable by name.
 #
 # @param so_keepalive
 #   Shared TCP keepalive setting for listeners, including redirects. The strings `on` and `off` enable and disable
@@ -369,6 +369,7 @@ define nginx::server (
   Optional[String]          $error_log                       = undef,
   Optional[Integer]         $fastcgi_read_timeout            = undef,
   Integer                   $fastopen                        = 0, # Global settings
+  Optional[String]          $hostnames                       = undef,
   Boolean                   $http2_enable                    = true,
   Boolean                   $http3_enable                    = true,
   Boolean                   $http_enable                     = true,
@@ -412,7 +413,6 @@ define nginx::server (
   Optional[Integer]         $securitytxt_expires_days        = undef,
   Optional[String]          $securitytxt_policy              = undef,
   Optional[Array]           $securitytxt_preferred_languages = undef,
-  Optional[String]          $server_name                     = undef,
   Optional[String]          $so_keepalive                    = undef, # Global settings
   Optional[Integer]         $ssl_buffer_size                 = undef,
   Optional[String]          $ssl_certificate                 = undef,
@@ -460,29 +460,37 @@ define nginx::server (
   Variant[Boolean, String]  $x_content_type_options          = true,
   Variant[Boolean, String]  $x_frame_options                 = true,
 ) {
+  # Share the names used by related resources and their dependencies.
+  $webserver_name = 'nginx'
+
   # Require the Nginx parent before using its paths and defaults to manage the vhost.
   if (defined(Class['nginx'])) {
+    # Use the same file titles when declaring and referencing managed files.
+    $security_file_title = 'nginx_security'
+    $sites_enabled = 'sites-enabled'
+    $well_known = 'well-known'
+
     # Share the owning resource path with the check instead of rebuilding it in a monitoring helper.
     $config_file = $name ? {
-      'default' => '/etc/nginx/sites-enabled/default.conf',
+      'default' => "/etc/${webserver_name}/${sites_enabled}/default.conf",
       default   => "${nginx::config}/${name}.conf",
     }
 
     # Give each vhost a stable, filesystem-safe identity for private content and Nginx variables.
     $vhost_hash = stdlib::sha256($name)
-    $unavailable_page_managed_file = "/etc/nginx/errors/vhost-${vhost_hash}.html"
+    $unavailable_page_managed_file = "/etc/${webserver_name}/errors/vhost-${vhost_hash}.html"
 
     # Create security.txt file path
-    $security_dir = "/etc/nginx/security/${name}"
+    $security_dir = "/etc/${webserver_name}/security/${name}"
     $securitytxt_file = "${security_dir}/security.txt"
 
     # Share the primary host identity between security.txt and certificate-check registration names.
-    if ($server_name != undef and $server_name =~ /\S/) {
+    if ($hostnames != undef and $hostnames =~ /\S/) {
       # Use the first configured server name, including when names are separated by tabs or newlines.
-      $server_name_primary = split(strip($server_name), '\s+')[0]
+      $name_primary = split(strip($hostnames), '\s+')[0]
     } else {
       # Fall back to the resource title for labels and security.txt, never for certificate validation.
-      $server_name_primary = $name
+      $name_primary = $name
     }
 
     # Prefer explicit vhost contacts, then nginx-wide contacts, then monitoring mail.
@@ -498,7 +506,7 @@ define nginx::server (
           }
         } else {
           # Last resort: use the primary vhost name so the generated Contact is domain-local.
-          $securitytxt_contacts_correct = ["mailto:info@${server_name_primary}"]
+          $securitytxt_contacts_correct = ["mailto:info@${name_primary}"]
         }
       } else {
         # Inherit security.txt contacts from the Nginx class.
@@ -571,7 +579,7 @@ define nginx::server (
         '\1'
       )
       $securitytxt_proxy_pass_base        = regsubst($securitytxt_proxy_pass_target, '/+$', '')
-      $securitytxt_proxy_pass_securitytxt = "${securitytxt_proxy_pass_base}/.well-known/security.txt"
+      $securitytxt_proxy_pass_securitytxt = "${securitytxt_proxy_pass_base}/.${well_known}/security.txt"
 
       # Enable backend routing now that a proxy target is available.
       $securitytxt_proxy_enable           = true
@@ -607,7 +615,7 @@ define nginx::server (
     )
 
     # security.txt canonical always points at the standard well-known URL for this vhost.
-    $securitytxt_canonical_correct = "https://${server_name_primary}/.well-known/security.txt"
+    $securitytxt_canonical_correct = "https://${name_primary}/.${well_known}/security.txt"
 
     # Only calculate Expires after validating the configured day count.
     if ($securitytxt_expires_days_correct > 0) {
@@ -728,10 +736,10 @@ define nginx::server (
       $redirect_certificate_key_correct = undef
     }
 
-    # Split server_name from by space, we need only the first in template to use as a redirect
+    # Use the first configured hostname as the redirect target.
     if ($redirect_from and $redirect_from != '') {
       # Redirect requests to the first configured canonical server name.
-      $redirect_to = split($server_name, ' ')[0]
+      $redirect_to = split($hostnames, ' ')[0]
     }
 
     # Set IPv4
@@ -811,7 +819,7 @@ define nginx::server (
 
     # Preserve service notifications while sharing the configuration resource with monitoring.
     $config_ensure = $ensure ? { present => file, default => absent }
-    $config_notify = $restart_service ? { true => Service['nginx'], default => undef }
+    $config_notify = $restart_service ? { true => Service[$webserver_name], default => undef }
 
     # Configure shared dependencies, listeners and certificate checks only for present vhosts.
     if ($ensure == present) {
@@ -873,24 +881,30 @@ define nginx::server (
           =~ /\$(?:connection_upgrade(?![A-Za-z0-9_])|\{connection_upgrade\})/
       }
       if ($connection_upgrade_active) {
-        realize(File['nginx_connection_upgrade'])
+        # Use the same file titles when declaring and referencing managed files.
+        $connection_upgrade_file_title = 'nginx_connection_upgrade'
+
+        realize(File[$connection_upgrade_file_title])
 
         # Every participant must be ready before a refresh, including vhosts that do not request one themselves.
-        File['nginx_connection_upgrade'] -> File[$config_file] -> Service['nginx']
+        File[$connection_upgrade_file_title] -> File[$config_file] -> Service[$webserver_name]
 
         # Any participant may request notifications without another vhost's opt-out overriding that choice.
         if ($restart_service) {
-          File['nginx_connection_upgrade'] ~> Service['nginx']
+          File[$connection_upgrade_file_title] ~> Service[$webserver_name]
         }
       }
 
       # Realize host-wide QUIC settings once, even when several active vhosts share them.
       if ($http3_active) {
-        realize(File['nginx_quic'])
+        # Share the names used by related resources and their dependencies.
+        $quic_name = 'nginx_quic'
+
+        realize(File[$quic_name])
 
         # Reuse the parent service integration only when systemd is managed.
         if ($nginx::systemd_enable) {
-          realize(Basic_settings::Systemd::Drop_in['nginx_quic'])
+          realize(Basic_settings::Systemd::Drop_in[$quic_name])
         }
       }
 
@@ -905,8 +919,11 @@ define nginx::server (
       }
       $listen_udp_settings = { 'reuseport' => $listen_tcp_settings['reuseport'] }
 
+      # Build the related settings from their shared names.
+      $ssl = 'ssl'
+
       # Primary and redirect sites use the same protocols on their respective addresses.
-      $https_protocols = $http3_active ? { true => ['quic', 'ssl'], default => ['ssl'] }
+      $https_protocols = $http3_active ? { true => ['quic', $ssl], default => [$ssl] }
 
       # Keep the existing primary and redirect listener enablement, addresses and ports together.
       $listen_groups = {
@@ -957,10 +974,13 @@ define nginx::server (
             $address_correct = $address ? { undef => '0.0.0.0', default => $address }
             $socket_address = "${address_correct}:${listener['port']}"
             $listener['protocols'].map |$protocol| {
+              # Build the related settings from their shared names.
+              $udp = 'udp'
+
               # Share socket options across all vhosts, keeping TCP and UDP independent.
-              $transport = $protocol ? { 'quic' => 'udp', default => 'tcp' }
+              $transport = $protocol ? { 'quic' => $udp, default => 'tcp' }
               $socket = "${transport} ${socket_address}"
-              $settings = $transport ? { 'udp' => $listen_udp_settings, default => $listen_tcp_settings }
+              $settings = $transport ? { $udp => $listen_udp_settings, default => $listen_tcp_settings }
 
               # Collect primary and redirect listeners across all vhosts before rendering the two default servers.
               $listen = $protocol ? { undef => $socket_address, default => "${socket_address} ${protocol}" }
@@ -1003,8 +1023,8 @@ define nginx::server (
         # Register the main HTTPS identity using the configuration path owned by this vhost.
         nginx::monitoring::cert { "${name}/main":
           config_file       => $config_file,
-          registration_name => "${server_name_primary}/main",
-          server_name       => $server_name,
+          registration_name => "${name_primary}/main",
+          server_name       => $hostnames,
         }
 
         # Register a configured TLS redirect separately so its certificate cannot replace the main target's assessment.
@@ -1012,7 +1032,7 @@ define nginx::server (
           and $redirect_certificate_correct != '' and $redirect_certificate_key_correct != '') {
           nginx::monitoring::cert { "${name}/redirect":
             config_file       => $config_file,
-            registration_name => "${server_name_primary}/redirect",
+            registration_name => "${name_primary}/redirect",
             server_name       => $redirect_from,
           }
         }
@@ -1033,7 +1053,7 @@ define nginx::server (
         owner   => 'root',
         group   => $nginx::run_group,
         mode    => '0640',
-        require => File['/etc/nginx/errors'],
+        require => File["/etc/${webserver_name}/errors"],
         before  => File[$config_file],
       }
     } else {
@@ -1043,7 +1063,7 @@ define nginx::server (
         owner   => 'root',
         group   => $nginx::run_group,
         mode    => '0640',
-        require => File['/etc/nginx/errors'],
+        require => File["/etc/${webserver_name}/errors"],
         before  => File[$config_file],
       }
     }
@@ -1057,8 +1077,8 @@ define nginx::server (
       mode    => '0600',
       notify  => $config_notify,
       require => [
-        Package['nginx'],
-        File[$nginx::config, '/etc/nginx/sites-enabled', 'nginx_unavailable'],
+        Package[$webserver_name],
+        File[$nginx::config, "/etc/${webserver_name}/${sites_enabled}", "${webserver_name}_unavailable"],
         Nginx_default_config[$nginx::default_config],
       ],
     }
@@ -1071,12 +1091,16 @@ define nginx::server (
         owner   => 'root',
         group   => $nginx::run_group,
         mode    => '0710',
-        require => File['nginx_security'],
+        require => File[$security_file_title],
       }
 
       # Escape the generated path once before using it in the cleanup command.
       $securitytxt_file_shell = stdlib::shell_escape($securitytxt_file)
-      exec { "nginx_securitytxt_remove_${name}":
+
+      # Use the same exec titles in refresh and ordering relationships.
+      $securitytxt_remove = 'nginx_securitytxt_remove'
+
+      exec { "${securitytxt_remove}_${name}":
         command     => "/bin/rm -f ${securitytxt_file_shell}",
         refreshonly => true,
         subscribe   => File[$config_file],
@@ -1093,17 +1117,17 @@ define nginx::server (
         replace => false,
         require => [
           File[$security_dir],
-          Exec["nginx_securitytxt_remove_${name}"],
+          Exec["${securitytxt_remove}_${name}"],
         ],
       }
     } else {
       # Remove the security.txt file and directory
       file { [$security_dir, $securitytxt_file]:
         ensure  => absent,
-        require => File['nginx_security'],
+        require => File[$security_file_title],
       }
     }
   } else {
-    fail('The nginx class must be included before using the nginx::server defined type.')
+    fail("The ${webserver_name} class must be included before using the nginx::server defined type.")
   }
 }

@@ -494,6 +494,22 @@ class basic_settings (
   Optional[String]                           $vulnerabilities_user                     = undef,
   Boolean                                    $wireless_enable                          = false,
 ) {
+  # Share the names used by related resources and their dependencies.
+  $adwaita_icon_theme_package = 'adwaita-icon-theme'
+  $amd64_architecture = 'amd64'
+  $apt_name = 'apt'
+  $source_file_title = 'basic_settings_source'
+  $source_reload_exec = 'basic_settings_source_reload'
+  $ca_certificates_java_package = 'ca-certificates-java'
+  $coreutils_package = 'coreutils'
+  $dash_package = 'dash'
+  $dconf_service_package = 'dconf-service'
+  $initramfs = 'initramfs'
+  $kiosk_profile = 'kiosk'
+  $apt_list_format = 'list'
+  $openjdk_name = 'openjdk'
+  $unknown_codename = 'unknown'
+
   # Get OS name
   case $facts['os']['name'] {
     'Ubuntu': {
@@ -502,14 +518,14 @@ class basic_settings (
       $os_repo = 'main universe restricted'
 
       # Select the Ubuntu archive that publishes packages for this architecture.
-      if ($facts['os']['architecture'] == 'amd64') {
+      if ($facts['os']['architecture'] == $amd64_architecture) {
         # Use the main Ubuntu mirrors for amd64 packages.
-        $os_url = 'http://archive.ubuntu.com/ubuntu/'
-        $os_url_security = 'http://security.ubuntu.com/ubuntu'
+        $os_url = "http://archive.${os_parent}.com/${os_parent}/"
+        $os_url_security = "http://security.${os_parent}.com/${os_parent}"
       } else {
         # Use the Ubuntu ports mirrors for other architectures.
-        $os_url = 'http://ports.ubuntu.com/ubuntu-ports/'
-        $os_url_security = 'http://ports.ubuntu.com/ubuntu-ports/'
+        $os_url = "http://ports.${os_parent}.com/${os_parent}-ports/"
+        $os_url_security = $os_url
       }
 
       # Do thing based on version
@@ -524,7 +540,7 @@ class basic_settings (
         $mozilla_allow = true
 
         # Restrict these third-party database repositories to their supported architecture.
-        if ($facts['os']['architecture'] == 'amd64') {
+        if ($facts['os']['architecture'] == $amd64_architecture) {
           # Enable the MySQL and RabbitMQ repository paths selected for amd64.
           $mysql_allow = true
           $rabbitmq_allow = true
@@ -538,7 +554,7 @@ class basic_settings (
         $openitcockpit_allow = true
         $openjdk_allow = true
         $os_name = 'resolute'
-        $ram_disk_package = 'initramfs'
+        $ram_disk_package = $initramfs
         $proxmox_allow = false
         $puppetserver_jdk = true
         $sury_allow = true
@@ -554,7 +570,7 @@ class basic_settings (
         $mozilla_allow = true
 
         # Restrict these third-party database repositories to their supported architecture.
-        if ($facts['os']['architecture'] == 'amd64') {
+        if ($facts['os']['architecture'] == $amd64_architecture) {
           # Enable the MySQL and RabbitMQ repository paths selected for amd64.
           $mysql_allow = true
           $rabbitmq_allow = true
@@ -568,7 +584,7 @@ class basic_settings (
         $openitcockpit_allow = true
         $openjdk_allow = true
         $os_name = 'noble'
-        $ram_disk_package = 'initramfs'
+        $ram_disk_package = $initramfs
         $proxmox_allow = false
         $puppetserver_jdk = true
         $sury_allow = true
@@ -576,7 +592,7 @@ class basic_settings (
       } elsif ($facts['os']['release']['major'] == '23.04') { # Stable
         # Select the repository formats and package capabilities for Ubuntu 23.04.
         $backports_allow = false
-        $deb_version = 'list'
+        $deb_version = $apt_list_format
         $docker_allow = true
         $gcc_version = 12
         $gitlab_allow = true
@@ -584,7 +600,7 @@ class basic_settings (
         $mozilla_allow = true
 
         # Limit MySQL to amd64 while retaining RabbitMQ availability on the other architecture path.
-        if ($facts['os']['architecture'] == 'amd64') {
+        if ($facts['os']['architecture'] == $amd64_architecture) {
           # Enable the MySQL and RabbitMQ repository paths selected for amd64.
           $mysql_allow = true
           $rabbitmq_allow = true
@@ -598,7 +614,7 @@ class basic_settings (
         $openitcockpit_allow = true
         $openjdk_allow = true
         $os_name = 'lunar'
-        $ram_disk_package = 'initramfs'
+        $ram_disk_package = $initramfs
         $proxmox_allow = false
         $puppetserver_jdk = true
         $sury_allow = false
@@ -606,7 +622,7 @@ class basic_settings (
       } elsif ($facts['os']['release']['major'] == '22.04') { # LTS
         # Select the repository formats and package capabilities for Ubuntu 22.04.
         $backports_allow = false
-        $deb_version = 'list'
+        $deb_version = $apt_list_format
         $docker_allow = true
         $gcc_version = 12
         $gitlab_allow = true
@@ -614,7 +630,7 @@ class basic_settings (
         $mozilla_allow = true
 
         # Restrict these third-party database repositories to their supported architecture.
-        if ($facts['os']['architecture'] == 'amd64') {
+        if ($facts['os']['architecture'] == $amd64_architecture) {
           # Enable the MySQL and RabbitMQ repository paths selected for amd64.
           $mysql_allow = true
           $rabbitmq_allow = true
@@ -628,7 +644,7 @@ class basic_settings (
         $openitcockpit_allow = true
         $openjdk_allow = true
         $os_name = 'jammy'
-        $ram_disk_package = 'initramfs'
+        $ram_disk_package = $initramfs
         $proxmox_allow = false
         $puppetserver_jdk = false
         $sury_allow = true
@@ -636,7 +652,7 @@ class basic_settings (
       } else {
         # Disable optional repositories and integrations when no platform mapping is available.
         $backports_allow = false
-        $deb_version = 'list'
+        $deb_version = $apt_list_format
         $docker_allow = false
         $gcc_version = undef
         $gitlab_allow = false
@@ -647,8 +663,8 @@ class basic_settings (
         $nodejs_allow = false
         $openitcockpit_allow = false
         $openjdk_allow = false
-        $os_name = 'unknown'
-        $ram_disk_package = 'initramfs'
+        $os_name = $unknown_codename
+        $ram_disk_package = $initramfs
         $rabbitmq_allow = false
         $proxmox_allow = false
         $puppetserver_jdk = false
@@ -660,14 +676,14 @@ class basic_settings (
       # Set some variables
       $os_parent = 'debian'
       $os_repo = 'main contrib non-free-firmware'
-      $os_url = 'http://deb.debian.org/debian/'
-      $os_url_security = 'http://deb.debian.org/debian-security/'
+      $os_url = "http://deb.${os_parent}.org/${os_parent}/"
+      $os_url_security = "http://deb.${os_parent}.org/${os_parent}-security/"
 
       # Do thing based on version
       if ($facts['os']['release']['major'] == '13') {
         # Select the repository formats and package capabilities for Debian 13.
         $backports_allow = false
-        $deb_version = 'list'
+        $deb_version = $apt_list_format
         $docker_allow = true
         $gcc_version = undef
         $gitlab_allow = true
@@ -675,7 +691,7 @@ class basic_settings (
         $mozilla_allow = true
 
         # Enable the upstream MySQL repository only for amd64.
-        if ($facts['os']['architecture'] == 'amd64') {
+        if ($facts['os']['architecture'] == $amd64_architecture) {
           # Enable the MySQL repository path selected for amd64.
           $mysql_allow = true
         } else {
@@ -687,7 +703,7 @@ class basic_settings (
         $openitcockpit_allow = true
         $openjdk_allow = true
         $os_name = 'trixie'
-        $ram_disk_package = 'initramfs'
+        $ram_disk_package = $initramfs
         $rabbitmq_allow = true
         $proxmox_allow = false
         $puppetserver_jdk = true
@@ -696,7 +712,7 @@ class basic_settings (
       } elsif ($facts['os']['release']['major'] == '12') {
         # Select the repository formats and package capabilities for Debian 12.
         $backports_allow = false
-        $deb_version = 'list'
+        $deb_version = $apt_list_format
         $docker_allow = true
         $gcc_version = undef
         $gitlab_allow = true
@@ -704,7 +720,7 @@ class basic_settings (
         $mozilla_allow = true
 
         # Enable the upstream MySQL repository only for amd64.
-        if ($facts['os']['architecture'] == 'amd64') {
+        if ($facts['os']['architecture'] == $amd64_architecture) {
           # Enable the MySQL repository path selected for amd64.
           $mysql_allow = true
         } else {
@@ -716,7 +732,7 @@ class basic_settings (
         $openitcockpit_allow = true
         $openjdk_allow = true
         $os_name = 'bookworm'
-        $ram_disk_package = 'initramfs'
+        $ram_disk_package = $initramfs
         $rabbitmq_allow = true
         $proxmox_allow = false
         $puppetserver_jdk = true
@@ -725,7 +741,7 @@ class basic_settings (
       } else {
         # Disable optional repositories and integrations when no platform mapping is available.
         $backports_allow = false
-        $deb_version = 'list'
+        $deb_version = $apt_list_format
         $docker_allow = false
         $gcc_version = undef
         $gitlab_allow = false
@@ -736,8 +752,8 @@ class basic_settings (
         $nodejs_allow = false
         $openitcockpit_allow = false
         $openjdk_allow = false
-        $os_name = 'unknown'
-        $ram_disk_package = 'initramfs'
+        $os_name = $unknown_codename
+        $ram_disk_package = $initramfs
         $rabbitmq_allow = false
         $proxmox_allow = false
         $puppetserver_jdk = false
@@ -748,7 +764,7 @@ class basic_settings (
     default: {
       # Disable optional repositories and integrations when no platform mapping is available.
       $backports_allow = false
-      $deb_version = 'list'
+      $deb_version = $apt_list_format
       $docker_allow = false
       $gcc_version = undef
       $gitlab_allow = false
@@ -759,8 +775,8 @@ class basic_settings (
       $nodejs_allow = false
       $openitcockpit_allow = false
       $openjdk_allow = false
-      $os_name = 'unknown'
-      $ram_disk_package = 'initramfs'
+      $os_name = $unknown_codename
+      $ram_disk_package = $initramfs
       $rabbitmq_allow = false
       $proxmox_allow = false
       $puppetserver_jdk = false
@@ -805,7 +821,7 @@ class basic_settings (
 
   # Get audio state
   case $gui_mode {
-    'kiosk': {
+    $kiosk_profile: {
       # Enable audio support for the selected kiosk configuration.
       $audio_enable = true
     }
@@ -818,12 +834,12 @@ class basic_settings (
   # Reuse packages already supplied by standalone features and keep APT policy consistent.
   stdlib::ensure_packages(
     [
-      'apt',
+      $apt_name,
       'apt-transport-https',
       'bc',
-      'coreutils',
+      $coreutils_package,
       'curl',
-      'dash',
+      $dash_package,
       'dpkg',
       'findutils',
       'grep',
@@ -846,20 +862,26 @@ class basic_settings (
   }
 
   # Reload source list
-  exec { 'basic_settings_source_reload':
+  exec { $source_reload_exec:
     command     => '/usr/bin/apt-get update',
     refreshonly => true,
-    require     => Package['apt'],
+    require     => Package[$apt_name],
   }
+
+  # Backports and repository fragments share the APT source-parts directory.
+  $apt_sources_dir = "/etc/${apt_name}/sources.${apt_list_format}.d"
 
   # Use the source-list format selected for this platform.
   if ($deb_version != '822') {
     # Check if we need backports
-    $backports_file = "/etc/apt/sources.list.d/${os_name}-backports.list"
-    $backports_packages = ['apt', 'coreutils', 'dash']
+    $backports_file = "${apt_sources_dir}/${os_name}-backports.${apt_list_format}"
+    $backports_packages = [$apt_name, $coreutils_package, $dash_package]
 
     # Escape the backports path before using it in exec commands and guards.
     $backports_file_shell = stdlib::shell_escape($backports_file)
+
+    # Use the same exec titles in refresh and ordering relationships.
+    $source_backports_exec = 'basic_settings_source_backports'
 
     # Manage the backports source according to both the request and platform availability.
     if ($backports and $backports_allow) {
@@ -868,60 +890,60 @@ class basic_settings (
 
       # Escape generated backports source content before the shell writes it.
       $backports_source_shell = stdlib::shell_escape("deb ${os_url} ${os_name}-backports ${os_repo}\n")
-      exec { 'basic_settings_source_backports':
+      exec { $source_backports_exec:
         provider => shell,
         command  => "/usr/bin/printf %s ${backports_source_shell} > ${backports_file_shell}",
         unless   => "test -e ${backports_file_shell}",
-        notify   => Exec['basic_settings_source_reload'],
+        notify   => Exec[$source_reload_exec],
         require  => Package[$backports_packages],
       }
     } else {
       # Use normal package selection when backports are not enabled.
       $backports_install_options = []
-      exec { 'basic_settings_source_backports':
+      exec { $source_backports_exec:
         provider => shell,
         command  => "/usr/bin/rm ${backports_file_shell}",
         onlyif   => "test -e ${backports_file_shell}",
-        notify   => Exec['basic_settings_source_reload'],
+        notify   => Exec[$source_reload_exec],
         require  => Package[$backports_packages],
       }
     }
 
     # Based on OS parent use correct source list
-    file { 'basic_settings_source':
+    file { $source_file_title:
       ensure  => file,
-      path    => '/etc/apt/sources.list',
+      path    => "/etc/${apt_name}/sources.${apt_list_format}",
       mode    => '0600',
       owner   => 'root',
       group   => 'root',
       content => template("basic_settings/source/${os_parent}.list"),
-      notify  => Exec['basic_settings_source_reload'],
-      require => Exec['basic_settings_source_backports'],
+      notify  => Exec[$source_reload_exec],
+      require => Exec[$source_backports_exec],
     }
   } else {
     # Based on OS parent use correct source list
-    file { '/etc/apt/sources.list':
+    file { "/etc/${apt_name}/sources.${apt_list_format}":
       ensure  => file,
       mode    => '0600',
       owner   => 'root',
       group   => 'root',
-      content => "# Managed by puppet\n# ${facts['os']['name']} sourcess have to moved to /etc/apt/sources.list.d/${os_parent}.sources\n",
-      notify  => Exec['basic_settings_source_reload'],
-      require => Package['apt'],
+      content => "# Managed by puppet\n# ${facts['os']['name']} sourcess have to moved to ${apt_sources_dir}/${os_parent}.sources\n",
+      notify  => Exec[$source_reload_exec],
+      require => Package[$apt_name],
     }
 
     # Based on OS parent use correct source list
-    file { 'basic_settings_source':
+    file { $source_file_title:
       ensure  => file,
-      path    => "/etc/apt/sources.list.d/${os_parent}.sources",
+      path    => "${apt_sources_dir}/${os_parent}.sources",
       mode    => '0600',
       owner   => 'root',
       group   => 'root',
       content => template("basic_settings/source/${os_parent}.sources"),
-      notify  => Exec['basic_settings_source_reload'],
+      notify  => Exec[$source_reload_exec],
       require => [
-        Package['apt'],
-        File['/etc/apt/sources.list'],
+        Package[$apt_name],
+        File["/etc/${apt_name}/sources.${apt_list_format}"],
       ],
     }
 
@@ -940,7 +962,7 @@ class basic_settings (
     cluster_id      => $cluster_id,
     default_target  => $systemd_default_target,
     install_options => $backports_install_options,
-    require         => File['basic_settings_source']
+    require         => File[$source_file_title]
   }
 
   # Special case when monitoring_package is not none
@@ -1011,7 +1033,7 @@ class basic_settings (
     unattended_upgrades_block_packages_extra => $unattended_upgrades_block_packages_extra,
     unattended_upgrades_reboot               => $unattended_upgrades_reboot,
     require                                  => [
-      File['/etc/apt/sources.list'],
+      File["/etc/${apt_name}/sources.${apt_list_format}"],
       Class['basic_settings::monitoring'],
     ],
   }
@@ -1029,7 +1051,7 @@ class basic_settings (
     ntp_extra_pools => $systemd_ntp_extra_pools,
     install_options => $backports_install_options,
     require         => [
-      File['basic_settings_source'],
+      File[$source_file_title],
       Class['basic_settings::monitoring'],
     ],
   }
@@ -1045,8 +1067,8 @@ class basic_settings (
     ip_version                => $ip_version,
     ip_ra_enable              => $ip_ra_enable_correct,
     ip_ra_learn_prefix        => $ip_ra_learn_prefix,
-    kernel_flavor             => $kernel_flavor,
-    kernel_version            => $kernel_version,
+    flavor                    => $kernel_flavor,
+    version                   => $kernel_version,
     memory_available_profiles => $kernel_memory_available_profiles,
     mglru_enable              => $kernel_mglru_enable,
     mptcp_enable              => $kernel_mptcp_enable,
@@ -1063,7 +1085,7 @@ class basic_settings (
 
   # Install NVIDIA kernel packages only after Ubuntu sources and the central APT refresh are ready.
   if ($kernel_flavor == 'nvidia') {
-    Exec['basic_settings_source_reload'] -> Package[$basic_settings::kernel::nvidia_kernel_packages]
+    Exec[$source_reload_exec] -> Package[$basic_settings::kernel::nvidia_kernel_packages]
   }
 
   # Set network
@@ -1083,7 +1105,7 @@ class basic_settings (
     server_fdqn             => $server_fdqn,
     wireless_enable         => $wireless_enable,
     require                 => [
-      File['basic_settings_source'],
+      File[$source_file_title],
       Class['basic_settings::monitoring'],
     ],
   }
@@ -1326,14 +1348,14 @@ class basic_settings (
   $puppetserver_java_enable = $puppetserver_enable and ($basic_settings::packages::voxpupuli::enable or $puppetserver_jdk)
   if (!($puppetserver_java_enable or ($openjdk_enable and $openjdk_allow))) {
     # Remove openjdk package
-    package { 'openjdk':
+    package { $openjdk_name:
       ensure => purged,
-      name   => 'openjdk*',
+      name   => "${openjdk_name}*",
     }
 
     # Setup GUI mode
     case $gui_mode {
-      'kiosk': {
+      $kiosk_profile: {
         # Enable the icon theme and configuration service needed by the kiosk desktop.
         $adwaita_icon_theme_enable = true
         $dconf_service_enable = true
@@ -1353,39 +1375,39 @@ class basic_settings (
     # Retain icon themes required by the selected GUI mode when Java is removed.
     if ($adwaita_icon_theme_enable) {
       # Install adwaita icon package
-      package { 'adwaita-icon-theme':
+      package { $adwaita_icon_theme_package:
         ensure          => installed,
         install_options => ['--no-install-recommends', '--no-install-suggests'],
-        require         => Package['openjdk'],
+        require         => Package[$openjdk_name],
       }
     } else {
       # Remove adwaita icon package
-      package { 'adwaita-icon-theme':
+      package { $adwaita_icon_theme_package:
         ensure  => purged,
-        require => Package['openjdk'],
+        require => Package[$openjdk_name],
       }
     }
 
     # Retain dconf only when the selected GUI mode still needs it.
     if ($dconf_service_enable) {
       # Install dconf service package
-      package { 'dconf-service':
+      package { $dconf_service_package:
         ensure          => installed,
         install_options => ['--no-install-recommends', '--no-install-suggests'],
-        require         => Package['openjdk'],
+        require         => Package[$openjdk_name],
       }
     } else {
       # Remove dconf service package
-      package { 'dconf-service':
+      package { $dconf_service_package:
         ensure  => purged,
-        require => Package['openjdk'],
+        require => Package[$openjdk_name],
       }
     }
 
     # Remove java extensions
-    package { ['ca-certificates-java']:
+    package { [$ca_certificates_java_package]:
       ensure  => purged,
-      require => Package['openjdk'],
+      require => Package[$openjdk_name],
     }
   } else {
     # Get package name
@@ -1394,11 +1416,11 @@ class basic_settings (
       $openjdk_package = 'default-jdk'
     } else {
       # Select the explicitly requested JDK version.
-      $openjdk_package = "openjdk-${openjdk_version}-jdk"
+      $openjdk_package = "${openjdk_name}-${openjdk_version}-jdk"
     }
 
     # Install openjdk package
-    package { 'openjdk':
+    package { $openjdk_name:
       ensure          => installed,
       name            => $openjdk_package,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
@@ -1406,13 +1428,13 @@ class basic_settings (
 
     # Install java extensions
     package { [
-        'adwaita-icon-theme',
-        'ca-certificates-java',
-        'dconf-service',
+        $adwaita_icon_theme_package,
+        $ca_certificates_java_package,
+        $dconf_service_package,
       ]:
         ensure          => installed,
         install_options => ['--no-install-recommends', '--no-install-suggests'],
-        require         => Package['openjdk'],
+        require         => Package[$openjdk_name],
     }
   }
 
@@ -1420,14 +1442,14 @@ class basic_settings (
   class { 'basic_settings::development':
     gcc_version     => $gcc_version,
     install_options => $backports_install_options,
-    require         => File['basic_settings_source']
+    require         => File[$source_file_title]
   }
 
   # Setup Puppet
   class { 'basic_settings::puppet':
     environment        => $environment,
     jvm_memory         => $puppetserver_jvm_memory,
-    puppet_conf_enable => $puppet_conf_enable,
+    conf_enable        => $puppet_conf_enable,
     puppetserver_names => $puppetserver_names,
     server_enable      => $puppetserver_enable,
     server_fdqn        => $server_fdqn,

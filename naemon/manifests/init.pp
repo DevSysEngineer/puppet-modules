@@ -13,8 +13,12 @@ class naemon () {
   # Set some values
   $openitcockpit_server_enable = defined(Class['openitcockpit::server'])
 
+  # Share the names used by related resources and their dependencies.
+  $service_name = 'naemon'
+
   # Service composition consumes the package name and configuration paths prepared by this dependency.
-  if (defined(Package['openitcockpit'])) {
+  $openitcockpit_name = 'openitcockpit'
+  if (defined(Package[$openitcockpit_name])) {
     # Use the Naemon package and service account provided by OpenITCockpit.
     $package = 'openitcockpit-naemon'
     $webserver_uid = 'nagios'
@@ -22,11 +26,11 @@ class naemon () {
     # Inherit the managed OpenITCOCKPIT paths and group when its server class is available.
     if ($openitcockpit_server_enable) {
       # Reuse the managed OpenITCockpit configuration directory and webserver group.
-      $config_dir = "${openitcockpit::server::install_dir_correct}/etc/nagios/nagios.cfg.d"
+      $config_dir = "${openitcockpit::server::install_dir_correct}/etc/${webserver_uid}/${webserver_uid}.cfg.d"
       $webserver_gid = $openitcockpit::server::webserver_gid
     } else {
       # Use the standard OpenITCockpit paths and group without its server class.
-      $config_dir = '/opt/openitc/etc/nagios/nagios.cfg.d'
+      $config_dir = "/opt/openitc/etc/${webserver_uid}/${webserver_uid}.cfg.d"
       $webserver_gid = 'www-data'
     }
 
@@ -34,7 +38,7 @@ class naemon () {
     package { $package:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
-      require         => Package['openitcockpit'],
+      require         => Package[$openitcockpit_name],
     }
 
     # lint:ignore:140chars
@@ -51,10 +55,13 @@ class naemon () {
       require => Package[$package],
     }
 
+    # Share the names used by related resources and their dependencies.
+    $systemd_name = 'systemd'
+
     # Disable service
-    if (defined(Package['systemd'])) {
+    if (defined(Package[$systemd_name])) {
       # Disable service
-      service { 'naemon':
+      service { $service_name:
         ensure  => undef,
         enable  => false,
         require => Package[$package],
@@ -65,10 +72,10 @@ class naemon () {
 
       # Create drop in for x target
       if (defined(Class['basic_settings::systemd'])) {
-        basic_settings::systemd::drop_in { 'naemon_dependency':
+        basic_settings::systemd::drop_in { "${service_name}_dependency":
           target_unit => "${basic_settings::systemd::cluster_id}-helpers.target",
           unit        => {
-            'BindsTo'   => 'naemon.service',
+            'BindsTo'   => "${service_name}.service",
           },
           require     => Basic_settings::Systemd::Target["${basic_settings::systemd::cluster_id}-helpers"],
         }
@@ -86,8 +93,8 @@ class naemon () {
       }
 
       # Create drop in for openitcockpit-node service
-      basic_settings::systemd::drop_in { 'naemon_settings':
-        target_unit => 'naemon.service',
+      basic_settings::systemd::drop_in { "${service_name}_settings":
+        target_unit => "${service_name}.service",
         unit        => $unit,
         service     => {
           'PrivateDevices' => 'true',
@@ -102,25 +109,25 @@ class naemon () {
       # Check if we have openitcockpit server
       if ($openitcockpit_server_enable) {
         # Create symlink
-        file { '/usr/lib/systemd/system/nagios.service':
+        file { "/usr/lib/${systemd_name}/system/${webserver_uid}.service":
           ensure  => 'link',
           owner   => 'root',
           group   => 'root',
-          target  => '/usr/lib/systemd/system/naemon.service',
+          target  => "/usr/lib/${systemd_name}/system/${service_name}.service",
           force   => true,
-          notify  => Exec['systemd_daemon_reload'],
+          notify  => Exec["${systemd_name}_daemon_reload"],
           require => Package[$package],
         }
       }
     } else {
       # Enable service
-      service { 'naemon':
+      service { $service_name:
         ensure  => true,
         enable  => true,
         require => Package[$package],
       }
     }
   } else {
-    fail('The openitcockpit package must be declared before including naemon.')
+    fail("The ${openitcockpit_name} package must be declared before including ${service_name}.")
   }
 }

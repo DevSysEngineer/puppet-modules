@@ -17,17 +17,23 @@ node 'container-basic.example.org' {
     require => Class['basic_settings'],
   }
 
+  # Share the names used by related resources and their dependencies.
+  $db = 'db'
+  $example_name = 'example'
+  $initialize = 'initialize'
+  $web = 'web'
+
   # Back up the db service; credentials stay in the existing container environment.
   # Deploy the stack with database backups and health requirements for long-running services.
-  docker::compose { 'example':
+  docker::compose { $example_name:
     backup_database_type       => 'postgresql',
-    backup_service             => 'db',
-    compose_checksum           => '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-    compose                    => 'https://downloads.example.org/example/docker-compose.yml',
+    backup_service             => $db,
+    checksum                   => '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+    compose                    => "https://downloads.${example_name}.org/${example_name}/docker-compose.yml",
     env                        => 'puppet:///modules/profile/example.env',
     monitoring_detail_limit    => 6000,
     monitoring_expected_exited => ['migrate'],
-    monitoring_health_required => ['web', 'db'],
+    monitoring_health_required => [$web, $db],
     monitoring_interval        => 300,
     monitoring_orphan_critical => true,
     monitoring_profiles        => ['production'],
@@ -39,10 +45,10 @@ node 'container-basic.example.org' {
   }
 
   # The application's own read-only status command prevents repeating initialization.
-  docker::compose::exec { 'initialize-example':
-    command      => ['/usr/local/bin/app', 'initialize'],
-    compose_name => 'example',
-    service      => 'web',
+  docker::compose::exec { "${initialize}-${example_name}":
+    command      => ['/usr/local/bin/app', $initialize],
+    compose_name => $example_name,
+    service      => $web,
     unless       => ['/usr/local/bin/app', 'initialized'],
   }
 }
@@ -79,45 +85,48 @@ node 'container-proxy.example.org' {
     require              => Class['basic_settings'],
   }
 
+  # Share the names used by related resources and their dependencies.
+  $custom_name = 'custom'
+
   # Expose the stack through Nginx with verified upstream TLS and WebSocket support.
-  docker::compose::proxy { 'custom':
-    client_max_body_size          => '100m',
-    compose_checksum              => '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-    compose                       => 'puppet:///modules/profile/custom/docker-compose.yml',
-    content_security_policy       => "default-src 'self'; object-src 'none'; base-uri 'self'",
-    env                           => lookup('examples::docker::env_content', Sensitive[String]),
-    http2_enable                  => true,
-    http3_enable                  => false,
-    http_enable                   => true,
-    https_force                   => true,
-    monitoring_detail_limit       => 6000,
-    monitoring_expected_exited    => ['migrate'],
-    monitoring_health_required    => ['web'],
-    monitoring_interval           => 300,
-    monitoring_orphan_critical    => true,
-    monitoring_profiles           => ['production'],
-    monitoring_starting_grace     => 600,
-    monitoring_timeout            => 90,
-    proxy_extra_directives        => ['proxy_buffering off;'],
-    proxy_host                    => '127.0.0.1',
-    proxy_port                    => 9443,
-    proxy_read_timeout            => '86400',
-    proxy_scheme                  => 'https',
-    proxy_ssl_trusted_certificate => '/etc/ssl/certs/internal-ca.pem',
-    proxy_ssl_verify              => true,
-    proxy_websocket               => true,
-    referrer_policy               => 'same-origin',
-    server_name                   => 'custom.example.org',
-    ssl_certificate               => '/etc/letsencrypt/live/custom.example.org/fullchain.pem',
-    ssl_certificate_key           => '/etc/letsencrypt/live/custom.example.org/privkey.pem',
-    ssl_certificate_trusted       => '/etc/letsencrypt/live/custom.example.org/chain.pem',
-    ssl_session_cache             => 'shared:SSL:10m',
-    ssl_session_timeout           => '10m',
-    strict_transport_security     => 'max-age=31536000; includeSubDomains',
-    target                        => 'services',
-    x_content_type_options        => 'nosniff',
-    x_frame_options               => 'DENY',
-    require                       => [
+  docker::compose::proxy { $custom_name:
+    client_max_body_size       => '100m',
+    compose_checksum           => '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+    compose                    => 'puppet:///modules/profile/custom/docker-compose.yml',
+    content_security_policy    => "default-src 'self'; object-src 'none'; base-uri 'self'",
+    env                        => lookup('examples::docker::env_content', Sensitive[String]),
+    http2_enable               => true,
+    http3_enable               => false,
+    http_enable                => true,
+    https_force                => true,
+    monitoring_detail_limit    => 6000,
+    monitoring_expected_exited => ['migrate'],
+    monitoring_health_required => ['web'],
+    monitoring_interval        => 300,
+    monitoring_orphan_critical => true,
+    monitoring_profiles        => ['production'],
+    monitoring_starting_grace  => 600,
+    monitoring_timeout         => 90,
+    extra_directives           => ['proxy_buffering off;'],
+    host                       => '127.0.0.1',
+    port                       => 9443,
+    read_timeout               => '86400',
+    scheme                     => 'https',
+    ssl_trusted_certificate    => '/etc/ssl/certs/internal-ca.pem',
+    ssl_verify                 => true,
+    websocket                  => true,
+    referrer_policy            => 'same-origin',
+    server_name                => "${custom_name}.example.org",
+    ssl_certificate            => "/etc/letsencrypt/live/${custom_name}.example.org/fullchain.pem",
+    ssl_certificate_key        => "/etc/letsencrypt/live/${custom_name}.example.org/privkey.pem",
+    ssl_certificate_trusted    => "/etc/letsencrypt/live/${custom_name}.example.org/chain.pem",
+    ssl_session_cache          => 'shared:SSL:10m',
+    ssl_session_timeout        => '10m',
+    strict_transport_security  => 'max-age=31536000; includeSubDomains',
+    target                     => 'services',
+    x_content_type_options     => 'nosniff',
+    x_frame_options            => 'DENY',
+    require                    => [
       Class['docker'],
       Package['nginx'],
     ],
@@ -142,8 +151,11 @@ node 'authentik.example.org' {
     require              => Class['basic_settings'],
   }
 
+  # Share the names used by related resources and their dependencies.
+  $authentik_name = 'authentik'
+
   # Deploy the identity service with its database, mail and public TLS settings.
-  docker::authentik { 'authentik':
+  docker::authentik { $authentik_name:
     akadmin_remove             => true,
     database_password          => lookup('examples::docker::database_password', Sensitive[String]),
     secret_key                 => lookup('examples::docker::secret_key', Sensitive[String]),
@@ -158,12 +170,12 @@ node 'authentik.example.org' {
     monitoring_timeout         => 90,
     port                       => 9443,
     server_name                => 'auth.example.org',
-    smtp_from                  => 'authentik@example.org',
+    smtp_from                  => "${authentik_name}@example.org",
     smtp_password              => lookup('examples::docker::smtp_password', Sensitive[String]),
     smtp_port                  => 587,
     smtp_security              => 'tls',
     smtp_server                => 'smtp.example.org',
-    smtp_username              => 'authentik@example.org',
+    smtp_username              => "${authentik_name}@example.org",
     ssl_certificate            => '/etc/letsencrypt/live/auth.example.org/fullchain.pem',
     ssl_certificate_key        => '/etc/letsencrypt/live/auth.example.org/privkey.pem',
     ssl_certificate_trusted    => '/etc/letsencrypt/live/auth.example.org/chain.pem',
@@ -177,17 +189,17 @@ node 'authentik.example.org' {
 
   # Create the named administrator after deploying the identity service.
   docker::authentik::admin { 'platform.admin':
-    compose_name => 'authentik',
+    compose_name => $authentik_name,
     email        => 'info@example.org',
     password     => lookup('examples::docker::password', Sensitive[String]),
-    require      => Docker::Authentik['authentik'],
+    require      => Docker::Authentik[$authentik_name],
   }
 
   # Remove the retired administrator from the same identity service.
   docker::authentik::admin { 'old.admin':
     ensure       => absent,
-    compose_name => 'authentik',
-    require      => Docker::Authentik['authentik'],
+    compose_name => $authentik_name,
+    require      => Docker::Authentik[$authentik_name],
   }
 }
 
@@ -209,8 +221,13 @@ node 'twenty.example.org' {
     require              => Class['basic_settings'],
   }
 
+  # Share the names used by related resources and their dependencies.
+  $s3 = 's3'
+  $twenty_name = 'twenty'
+  $worker = 'worker'
+
   # Deploy the CRM stack with external object storage and explicit health requirements.
-  docker::twenty { 'twenty':
+  docker::twenty { $twenty_name:
     database_password            => lookup('examples::docker::database_password', Sensitive[String]),
     secret_key                   => lookup('examples::docker::secret_key', Sensitive[String]),
     database_host                => 'db',
@@ -218,8 +235,8 @@ node 'twenty.example.org' {
     database_user                => 'postgres',
     host                         => '127.0.0.1',
     monitoring_detail_limit      => 6000,
-    monitoring_expected_exited   => ['worker'],
-    monitoring_health_required   => ['server', 'worker'],
+    monitoring_expected_exited   => [$worker],
+    monitoring_health_required   => ['server', $worker],
     monitoring_interval          => 300,
     monitoring_orphan_critical   => true,
     monitoring_profiles          => [],
@@ -228,16 +245,16 @@ node 'twenty.example.org' {
     port                         => 3000,
     redis_url                    => 'redis://redis:6379',
     secret_key_fallback          => lookup('examples::docker::secret_key_fallback', Sensitive[String]),
-    server_name                  => 'twenty.example.org',
-    ssl_certificate              => '/etc/letsencrypt/live/twenty.example.org/fullchain.pem',
-    ssl_certificate_key          => '/etc/letsencrypt/live/twenty.example.org/privkey.pem',
-    ssl_certificate_trusted      => '/etc/letsencrypt/live/twenty.example.org/chain.pem',
+    server_name                  => "${twenty_name}.example.org",
+    ssl_certificate              => "/etc/letsencrypt/live/${twenty_name}.example.org/fullchain.pem",
+    ssl_certificate_key          => "/etc/letsencrypt/live/${twenty_name}.example.org/privkey.pem",
+    ssl_certificate_trusted      => "/etc/letsencrypt/live/${twenty_name}.example.org/chain.pem",
     storage_s3_access_key_id     => lookup('examples::docker::storage_s3_access_key_id', Sensitive[String]),
-    storage_s3_endpoint          => 'https://s3.example.org',
-    storage_s3_name              => 'twenty',
+    storage_s3_endpoint          => "https://${s3}.example.org",
+    storage_s3_name              => $twenty_name,
     storage_s3_region            => 'eu-central-1',
     storage_s3_secret_access_key => lookup('examples::docker::storage_s3_secret_access_key', Sensitive[String]),
-    storage_type                 => 's3',
+    storage_type                 => $s3,
     image_tag                    => 'latest',
     target                       => 'services',
     require                      => [
@@ -269,17 +286,23 @@ node 'nextcloud.example.org' {
     require              => Class['basic_settings'],
   }
 
+  # Share the names used by related resources and their dependencies.
+  $nextcloud_aio_name = 'nextcloud-aio'
+  $nextcloud_aio_talk_call_recording_summary_name = 'nextcloud-aio_talk_call_recording_summary'
+  $server1_s3 = 'server1'
+  $server2_s3 = 'server2'
+
   # Publish admin access only for trusted addresses; the certificate must cover both names.
   # Configure backups separately in the AIO interface.
   # SMTP uses basic_settings::smtp_server above; no mail settings are needed on this resource.
   # Prepare migration before selecting primary storage on an existing installation; these settings do not move files.
   # Keep the summary instruction in consumer data; the README supplies a suggested Dutch prompt.
-  docker::nextcloud { 'nextcloud-aio':
+  docker::nextcloud { $nextcloud_aio_name:
     admin_server_name                  => 'cloud-admin.example.org',
     admin_whitelist_ips                => ['192.0.2.10', '2001:db8::/32'],
     appstore_link_shown                => false,
-    objectstore_default                => 'server2',
-    objectstore_root                   => 'server1',
+    objectstore_default                => $server2_s3,
+    objectstore_root                   => $server1_s3,
     server_name                        => 'cloud.example.org',
     ssl_certificate                    => '/etc/letsencrypt/live/cloud.example.org/fullchain.pem',
     ssl_certificate_key                => '/etc/letsencrypt/live/cloud.example.org/privkey.pem',
@@ -295,14 +318,14 @@ node 'nextcloud.example.org' {
   # Install and enable OIDC; configure one working provider separately before requesting login redirection.
   # Keep administrative access through /login?direct=1 while available; omit the option to leave it unmanaged.
   class { 'docker::nextcloud::user_oidc':
-    compose_name                 => 'nextcloud-aio',
+    compose_name                 => $nextcloud_aio_name,
     allow_multiple_user_backends => false,
   }
 
   # Additional apps use the shared app lifecycle; the AIO-owned spreed app is already installed.
   docker::nextcloud::app { 'assistant':
     ensure       => true,
-    compose_name => 'nextcloud-aio',
+    compose_name => $nextcloud_aio_name,
   }
 
   # Nextcloud 35 / Talk 35 with integration_openai 5.0.0 and a working AIO Talk recording server.
@@ -313,7 +336,7 @@ node 'nextcloud.example.org' {
 
   # Both Spark endpoints share this deployment's key; the app wrapper handles storage and native secret flags.
   class { 'docker::nextcloud::integration_openai':
-    compose_name                    => 'nextcloud-aio',
+    compose_name                    => $nextcloud_aio_name,
     api_key                         => $ai_api_key,
     chat_endpoint_enabled           => true,
     default_completion_model_id     => 'nextcloud-verslag',
@@ -340,9 +363,9 @@ node 'nextcloud.example.org' {
   # Configure this deployment's AI provider and credentials before applying its Talk recording settings.
   Class['docker::nextcloud::integration_openai']
     -> Docker::Nextcloud::Occ[
-      'nextcloud-aio_talk_call_recording_summary',
-      'nextcloud-aio_talk_call_recording_summary_prompt',
-      'nextcloud-aio_talk_call_recording_transcription',
+      $nextcloud_aio_talk_call_recording_summary_name,
+      "${nextcloud_aio_talk_call_recording_summary_name}_prompt",
+      "${nextcloud_aio_name}_talk_call_recording_transcription",
     ]
 
   # In AI administration select integration_openai-audio2text for core:audio2text and integration_openai-text2text for core:text2text.
@@ -350,8 +373,8 @@ node 'nextcloud.example.org' {
 
   # Register a path-style endpoint, preserving an explicit false option and fractional connection timeout.
   # Opt in to read-only HeadBucket monitoring; provision its permission and a host curl with certificate output.
-  docker::nextcloud::s3 { 'server1':
-    compose_name         => 'nextcloud-aio',
+  docker::nextcloud::s3 { $server1_s3:
+    compose_name         => $nextcloud_aio_name,
     bucket               => 'nextcloud-01',
     hostname             => 's3.example.org',
     key                  => 'replace-with-first-access-key',
@@ -364,8 +387,8 @@ node 'nextcloud.example.org' {
   }
 
   # Register an Amazon store independently; Nextcloud supplies defaults for all unspecified options.
-  docker::nextcloud::s3 { 'server2':
-    compose_name                => 'nextcloud-aio',
+  docker::nextcloud::s3 { $server2_s3:
+    compose_name                => $nextcloud_aio_name,
     bucket                      => 'nextcloud-02',
     region                      => 'eu-central-1',
     key                         => lookup('examples::docker::key', Sensitive[String]),

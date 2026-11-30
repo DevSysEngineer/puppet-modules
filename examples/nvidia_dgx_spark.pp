@@ -7,12 +7,15 @@
 # Review APT changes and boot configuration, retain the generic kernel, and schedule a manual reboot.
 
 node 'dgx-spark.example.org' {
+  # Build the related settings from their shared names.
+  $nvidia = 'nvidia'
+
   class { 'basic_settings':
     docker_enable     => true,
     ip_forwarding     => true,
     nginx_enable      => true,
-    kernel_flavor     => 'nvidia',
-    kernel_version    => '7.0.0-1019-nvidia', # Use an available release; omit this parameter to follow HWE.
+    kernel_flavor     => $nvidia,
+    kernel_version    => "7.0.0-1019-${nvidia}", # Use an available release; omit this parameter to follow HWE.
     nvidia_dgx_enable => true,
   }
 

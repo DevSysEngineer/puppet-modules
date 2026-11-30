@@ -69,9 +69,14 @@ define basic_settings::monitoring::timer (
     $sudoers_prefix = 'z'
   }
 
+  # Share the names used by related resources and their dependencies.
+  $monitoring_timer = 'monitoring_timer'
+  $sudo_package = 'sudo'
+  $systemd_name = 'systemd'
+
   # Check if sudo package is not defined
-  if (!defined(Package['sudo'])) {
-    package { 'sudo':
+  if (!defined(Package[$sudo_package])) {
+    package { $sudo_package:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
@@ -82,7 +87,11 @@ define basic_settings::monitoring::timer (
     'openitcockpit': {
       # Resolve the registration name and check whether the shared timer executable is already managed.
       $script_name = "check_${name}"
-      $script_path = '/etc/openitcockpit-agent/plugins/check_systemd_timer'
+
+      # Use the same target in the related settings.
+      $openitcockpit_agent = 'openitcockpit-agent'
+
+      $script_path = "/etc/${openitcockpit_agent}/plugins/check_${systemd_name}_timer"
       $script_exists = defined(File[$script_path])
 
       # Keep the monitoring executable outside the control of unprivileged users.
@@ -95,8 +104,8 @@ define basic_settings::monitoring::timer (
         $log_window_arg = $log_window ? { undef => '', default => " -w ${log_window}" }
 
         # Register this timer with its own journal selection and the shared executable.
-        concat::fragment { "monitoring_timer_${name}":
-          target  => '/etc/openitcockpit-agent/customchecks.ini',
+        concat::fragment { "${monitoring_timer}_${name}":
+          target  => "/etc/${openitcockpit_agent}/customchecks.ini",
           content => "\n[${script_name}] # ${friendly_correct}\ncommand = ${script_path}${log_window_arg} ${name}.timer\ninterval = 300\ntimeout = ${timeout}\nenabled = true\n", # lint:ignore:140chars
           order   => '10',
           require => File[$script_path],
@@ -115,7 +124,7 @@ define basic_settings::monitoring::timer (
   # Check if script path is not defined
   if (!$script_exists) {
     # Install the tools used by the shared systemd check.
-    $monitoring_packages = ['coreutils', 'dash', 'mawk', 'sed', 'systemd']
+    $monitoring_packages = ['coreutils', 'dash', 'mawk', 'sed', $systemd_name]
 
     stdlib::ensure_packages($monitoring_packages, {
       'ensure'          => 'installed',
@@ -135,14 +144,14 @@ define basic_settings::monitoring::timer (
     # Create sudo
     if ($uid != 'root') {
       # Normalize the resource title into a valid sudo command-alias identifier.
-      $sudo_cmnd = regsubst("monitoring_timer_${name}", '[^A-Za-z0-9]', '_', 'G').upcase
-      file { "/etc/sudoers.d/${sudoers_prefix}25-monitoring_timer_${name}":
+      $sudo_cmnd = regsubst("${monitoring_timer}_${name}", '[^A-Za-z0-9]', '_', 'G').upcase
+      file { "/etc/sudoers.d/${sudoers_prefix}25-${monitoring_timer}_${name}":
         ensure  => file,
         owner   => 'root',
         group   => $gid,
         mode    => '0440',
         content => "# Managed by puppet\nCmnd_Alias ${sudo_cmnd} = ${script_path} * \nDefaults!${sudo_cmnd} !mail_always\n${uid} ALL=(root) NOPASSWD: ${sudo_cmnd}\n", # lint:ignore:140chars
-        require => Package['sudo'],
+        require => Package[$sudo_package],
       }
     }
   }

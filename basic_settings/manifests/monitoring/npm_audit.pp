@@ -68,9 +68,13 @@ define basic_settings::monitoring::npm_audit (
     $sudoers_prefix = 'z'
   }
 
+  # Share the names used by related resources and their dependencies.
+  $monitoring_npm_audit = 'monitoring_npm_audit'
+
   # Check if sudo package is not defined
-  if (!defined(Package['sudo'])) {
-    package { 'sudo':
+  $sudo_package = 'sudo'
+  if (!defined(Package[$sudo_package])) {
+    package { $sudo_package:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
@@ -79,9 +83,13 @@ define basic_settings::monitoring::npm_audit (
   # Do thing based on package
   case $package_correct {
     'openitcockpit': {
+      # Use the same target in the related settings.
+      $npm_audit = 'npm_audit'
+      $openitcockpit_agent = 'openitcockpit-agent'
+
       # Resolve the registration name and check whether the shared executable is already managed.
-      $script_name = "check_${name}_npm_audit"
-      $script_path = '/etc/openitcockpit-agent/plugins/check_npm_audit'
+      $script_name = "check_${name}_${npm_audit}"
+      $script_path = "/etc/${openitcockpit_agent}/plugins/check_${npm_audit}"
       $script_exists = defined(File[$script_path])
 
       # Keep the monitoring executable outside the control of unprivileged users.
@@ -90,8 +98,8 @@ define basic_settings::monitoring::npm_audit (
 
       # Create fragment for plugin
       if ($ensure == present) {
-        concat::fragment { "monitoring_npm_audit_${name}":
-          target  => '/etc/openitcockpit-agent/customchecks.ini',
+        concat::fragment { "${monitoring_npm_audit}_${name}":
+          target  => "/etc/${openitcockpit_agent}/customchecks.ini",
           content => "\n[${script_name}] # ${friendly_correct}\ncommand = ${script_path} -d ${dir} -n ${name}\ninterval = 300\ntimeout = ${timeout}\nenabled = true\n", # lint:ignore:140chars
           order   => '10',
           require => File[$script_path],
@@ -138,14 +146,14 @@ define basic_settings::monitoring::npm_audit (
     # Create sudo
     if ($uid != 'root') {
       # Normalize the resource title into a valid sudo command-alias identifier.
-      $sudo_cmnd = regsubst("monitoring_npm_audit_${name}", '[^A-Za-z0-9]', '_', 'G').upcase
-      file { "/etc/sudoers.d/${sudoers_prefix}25-monitoring_npm_audit_${name}":
+      $sudo_cmnd = regsubst("${monitoring_npm_audit}_${name}", '[^A-Za-z0-9]', '_', 'G').upcase
+      file { "/etc/sudoers.d/${sudoers_prefix}25-${monitoring_npm_audit}_${name}":
         ensure  => file,
         owner   => 'root',
         group   => $gid,
         mode    => '0440',
         content => "# Managed by puppet\nCmnd_Alias ${sudo_cmnd} = ${script_path} * \nDefaults!${sudo_cmnd} !mail_always\n${uid} ALL=(root) NOPASSWD: ${sudo_cmnd}\n", # lint:ignore:140chars
-        require => Package['sudo'],
+        require => Package[$sudo_package],
       }
     }
   }

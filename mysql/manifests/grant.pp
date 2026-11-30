@@ -20,9 +20,6 @@
 # @param database
 #   Database scope for the privilege. The default is `*`.
 #
-# @param grant_option
-#   Adds the grant option when `true`.
-#
 # @param hostname
 #   MySQL host part for the account. The default is `localhost`.
 #
@@ -33,15 +30,18 @@
 # @param table
 #   Table scope for the privilege. The default is `*`.
 #
+# @param with_grant_option
+#   Adds the grant option when `true`.
+#
 # @api public
 define mysql::grant (
   Enum['present', 'absent'] $ensure,
   String                    $username,
-  String                    $database     = '*',
-  Boolean                   $grant_option = false,
-  String                    $hostname     = 'localhost',
-  Array                     $privileges   = ['ALL PRIVILEGES'],
-  String                    $table        = '*',
+  String                    $database          = '*',
+  String                    $hostname          = 'localhost',
+  Array                     $privileges        = ['ALL PRIVILEGES'],
+  String                    $table             = '*',
+  Boolean                   $with_grant_option = false,
 ) {
   # Require the MySQL parent before managing grants through its service and helper.
   if (defined(Class['mysql'])) {
@@ -66,7 +66,7 @@ define mysql::grant (
 
     # Normalize the requested privileges before the grant helper compares them.
     $priv_str = join(sort($privileges), ', ')
-    $grant_option_num = $grant_option ? { true => '1', default => '0' }
+    $option_num = $with_grant_option ? { true => '1', default => '0' }
 
     # Escape grant wrapper arguments before building exec commands and guards.
     $script_path_shell = stdlib::shell_escape($mysql::script_path)
@@ -74,7 +74,7 @@ define mysql::grant (
     $hostname_shell = stdlib::shell_escape($hostname)
     $database_shell = stdlib::shell_escape($database)
     $table_shell = stdlib::shell_escape($table)
-    $grant_option_num_shell = stdlib::shell_escape($grant_option_num)
+    $option_num_shell = stdlib::shell_escape($option_num)
 
     # Use the parent's reviewed series classification for global privilege comparison.
     if ($mysql::modern_accounts and $priv_str == 'ALL PRIVILEGES') {
@@ -90,13 +90,13 @@ define mysql::grant (
       # Escape version-specific privilege strings before building wrapper arguments.
       $check_all_priv_shell = stdlib::shell_escape($check_all_priv)
       $priv_str_shell = stdlib::shell_escape($priv_str)
-      $check_script_args = "${username_shell} ${hostname_shell} ${database_shell} ${table_shell} ${check_all_priv_shell} ${grant_option_num_shell}" # lint:ignore:140chars
-      $grant_script_args = "${username_shell} ${hostname_shell} ${database_shell} ${table_shell} ${check_all_priv_shell} ${grant_option_num_shell} ${priv_str_shell}" # lint:ignore:140chars
+      $check_script_args = "${username_shell} ${hostname_shell} ${database_shell} ${table_shell} ${check_all_priv_shell} ${option_num_shell}" # lint:ignore:140chars
+      $script_args = "${username_shell} ${hostname_shell} ${database_shell} ${table_shell} ${check_all_priv_shell} ${option_num_shell} ${priv_str_shell}" # lint:ignore:140chars
     } else {
       # Escape the privilege string before building wrapper arguments.
       $priv_str_shell = stdlib::shell_escape($priv_str)
-      $check_script_args = "${username_shell} ${hostname_shell} ${database_shell} ${table_shell} ${priv_str_shell} ${grant_option_num_shell}" # lint:ignore:140chars
-      $grant_script_args = "${username_shell} ${hostname_shell} ${database_shell} ${table_shell} ${priv_str_shell} ${grant_option_num_shell} ${priv_str_shell}" # lint:ignore:140chars
+      $check_script_args = "${username_shell} ${hostname_shell} ${database_shell} ${table_shell} ${priv_str_shell} ${option_num_shell}" # lint:ignore:140chars
+      $script_args = "${username_shell} ${hostname_shell} ${database_shell} ${table_shell} ${priv_str_shell} ${option_num_shell} ${priv_str_shell}" # lint:ignore:140chars
     }
 
     # Run query
@@ -104,7 +104,7 @@ define mysql::grant (
       'present': {
         exec { "mysql_grant_${username}@${hostname}_on_${database}.${table}":
           unless  => "${script_path_shell} check ${check_script_args}",
-          command => "${script_path_shell} grant ${grant_script_args}",
+          command => "${script_path_shell} grant ${script_args}",
         }
       }
       'absent': {

@@ -44,8 +44,12 @@ node 'monitored-host.example.org' {
     require                   => Class['basic_settings'],
   }
 
+  # Share the names used by related resources and their dependencies.
+  $application_name = 'application'
+  $frontend_name = 'frontend'
+
   # Register the application health check after the agent is configured.
-  basic_settings::monitoring::custom { 'application_health':
+  basic_settings::monitoring::custom { "${application_name}_health":
     ensure        => present,
     cmd           => '--url https://127.0.0.1/health',
     friendly      => 'Application health',
@@ -58,7 +62,7 @@ node 'monitored-host.example.org' {
 
   # Inspect up to one hour of the current activation of an existing application service.
   # Choose the executor timeout separately and verify it against representative journal volume.
-  basic_settings::monitoring::service { 'application':
+  basic_settings::monitoring::service { $application_name:
     log_window => 3600,
     timeout    => 60,
     require    => Class['openitcockpit::agent'],
@@ -66,15 +70,15 @@ node 'monitored-host.example.org' {
 
   # Show the preceding day for an existing timer, even when it fires every 15 seconds.
   # Historical journal failures are context only; current target service properties determine status.
-  basic_settings::monitoring::timer { 'application-poll':
+  basic_settings::monitoring::timer { "${application_name}-poll":
     log_window => 86400,
     timeout    => 60,
     require    => Class['openitcockpit::agent'],
   }
 
   # Allow a longer npm audit for this application's dependency tree.
-  basic_settings::monitoring::npm_audit { 'frontend':
-    dir     => '/opt/frontend',
+  basic_settings::monitoring::npm_audit { $frontend_name:
+    dir     => "/opt/${frontend_name}",
     timeout => 60,
     require => Class['openitcockpit::agent'],
   }
@@ -124,10 +128,13 @@ node 'monitoring.example.org' {
     require       => Class['basic_settings'],
   }
 
+  # Reuse the package titles in installation and dependency declarations.
+  $nginx_package = 'nginx'
+
   # Connect PHP-FPM to the prepared webserver and PHP runtime.
   class { 'php8::fpm':
     require => [
-      Package['nginx'],
+      Package[$nginx_package],
       Class['php8'],
     ],
   }
@@ -136,10 +143,10 @@ node 'monitoring.example.org' {
 
   class { 'openitcockpit::server':
     grafana_password => lookup('examples::monitoring::grafana_password', Sensitive[String]),
-    server_fdqn      => 'monitoring.example.org',
+    fqdn             => 'monitoring.example.org',
     require          => [
       Class['basic_settings'],
-      Package['nginx', 'php8.3-fpm'],
+      Package[$nginx_package, 'php8.3-fpm'],
     ],
   }
 

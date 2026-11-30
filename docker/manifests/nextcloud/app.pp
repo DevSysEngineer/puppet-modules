@@ -135,9 +135,12 @@ define docker::nextcloud::app (
           # Both guards read the same key, with details added only for the type comparison.
           $getter = ['config:app:get', $name, $key]
 
+          # Share the names used by related resources and their dependencies.
+          $setting_type_name = 'setting_type'
+
           # Equal storage strings can hide different types; check details before comparing the value.
           # https://github.com/nextcloud/server/blob/master/core/Command/Config/App/GetConfig.php
-          docker::nextcloud::occ { "app_${name}_setting_type_${key}":
+          docker::nextcloud::occ { "app_${name}_${setting_type_name}_${key}":
             command      => $setter,
             compose_name => $compose_name,
             json_path    => ['type'],
@@ -153,7 +156,7 @@ define docker::nextcloud::app (
             unless       => $getter,
             unless_json  => $value_json_correct,
             before       => $settings_before,
-            require      => Docker::Nextcloud::Occ["app_${name}_setting_type_${key}"],
+            require      => Docker::Nextcloud::Occ["app_${name}_${setting_type_name}_${key}"],
           }
         }
       } else {

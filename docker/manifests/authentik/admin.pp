@@ -211,14 +211,18 @@ define docker::authentik::admin (
             ], "\n")
           }
 
+          # Build the related settings from their shared names.
+          $ak = 'ak'
+          $shell = 'shell'
+
           # Let the shared Compose exec handle transport; ak shell accepts Python through Django's command option.
           docker::compose::exec { "docker_authentik_admin_${ensure}_${compose_name}_${username_correct}":
-            command      => ['ak', 'shell', '-c', $update_python],
+            command      => [$ak, $shell, '-c', $update_python],
             compose_name => $compose_name,
             service      => 'server',
             environment  => $authentik_environment,
             timeout      => $timeout,
-            unless       => ['ak', 'shell', '-c', $check_python],
+            unless       => [$ak, $shell, '-c', $check_python],
             require      => $compose_require,
           }
         } else {

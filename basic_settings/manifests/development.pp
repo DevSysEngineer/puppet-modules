@@ -51,28 +51,36 @@ class basic_settings::development (
     '/usr/bin/make',
   ]
 
+  # Reuse the package titles in installation and dependency declarations.
+  $gcc_package = 'gcc'
+
   # Install a selected GCC version and retire known alternatives, or use the distribution default.
   if ($gcc_version != undef) {
     # Install gcc packages
-    package { ['gcc', "gcc-${gcc_version}"]:
+    package { [$gcc_package, "gcc-${gcc_version}"]:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
 
+    # Reuse the package titles in installation and dependency declarations.
+    $gcc_10_package = 'gcc-10'
+    $gcc_12_package = 'gcc-12'
+    $gcc_14_package = 'gcc-14'
+
     # Remove other gcc packages
     case $gcc_version {
       16: {
-        package { ['gcc-14', 'gcc-12', 'gcc-10']:
+        package { [$gcc_14_package, $gcc_12_package, $gcc_10_package]:
           ensure => purged,
         }
       }
       14: {
-        package { ['gcc-12', 'gcc-10']:
+        package { [$gcc_12_package, $gcc_10_package]:
           ensure => purged,
         }
       }
       12: {
-        package { ['gcc-14', 'gcc-10']:
+        package { [$gcc_14_package, $gcc_10_package]:
           ensure => purged,
         }
       }
@@ -85,7 +93,7 @@ class basic_settings::development (
     $suspicious_packages = flatten($default_rules, ["/usr/bin/gcc-${gcc_version}"])
   } else {
     # Install gcc packages
-    package { 'gcc':
+    package { $gcc_package:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }

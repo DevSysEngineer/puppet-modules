@@ -8,7 +8,7 @@
 # @example Install the server with explicit TLS files
 #   class { 'openitcockpit::server':
 #     grafana_password    => Sensitive('replace-with-secret'),
-#     server_fdqn         => 'monitoring.example.org',
+#     fqdn                => 'monitoring.example.org',
 #     ssl_certificate     => '/etc/letsencrypt/live/monitoring/fullchain.pem',
 #     ssl_certificate_key => '/etc/letsencrypt/live/monitoring/privkey.pem',
 #   }
@@ -16,12 +16,12 @@
 # @param grafana_password
 #   Sensitive password used to reset the Grafana admin account after OpenITCOCKPIT installation is complete.
 #
+# @param fqdn
+#   External server FQDN used by templates. `undef` inherits `basic_settings::server_fdqn` or the Facter FQDN.
+#
 # @param install_dir
 #   Optional replacement target for `/opt/openitc`. When set, the class creates the directory and symlinks
 #   `/opt/openitc` to it.
-#
-# @param server_fdqn
-#   External server FQDN used by templates. `undef` inherits `basic_settings::server_fdqn` or the Facter FQDN.
 #
 # @param smtp_server
 #   SMTP server used by frontend mail configuration. `undef` inherits `basic_settings::smtp_server` or falls back to
@@ -47,8 +47,8 @@
 # @api public
 class openitcockpit::server (
   Sensitive[String] $grafana_password,
+  Optional[String]  $fqdn                 = undef,
   Optional[String]  $install_dir          = undef,
-  Optional[String]  $server_fdqn          = undef,
   Optional[String]  $smtp_server          = undef,
   Optional[String]  $ssl_certificate      = undef,
   Optional[String]  $ssl_certificate_key  = undef,
@@ -56,14 +56,18 @@ class openitcockpit::server (
   Optional[String]  $webserver_gid        = undef,
   Optional[String]  $webserver_uid        = undef,
 ) {
+  # Use the Nginx name for its configuration paths and package references.
+  $nginx_name = 'nginx'
+
   # Security headers are fixed defaults; raw custom directives must not duplicate or override them.
   $webserver_security_header_directives = filter($webserver_directives) |$directive| {
     $directive =~ /(?i)^\s*add_header\s+(x-frame-options|x-content-type-options|content-security-policy|referrer-policy|strict-transport-security)(\s|;)/ # lint:ignore:140chars
   }
+
   if (!empty($webserver_security_header_directives)) {
     # Report directives that conflict with centrally managed security headers.
     $webserver_security_header_fail_text = join([
-      'openitcockpit::server webserver_directives must not set managed security headers because /etc/nginx/openitc/custom.conf manages them by default:', # lint:ignore:140chars
+      "openitcockpit::server webserver_directives must not set managed security headers because /etc/${nginx_name}/openitc/custom.conf manages them by default:", # lint:ignore:140chars
       join($webserver_security_header_directives, ', '),
     ], ' ')
   } else {
@@ -75,7 +79,24 @@ class openitcockpit::server (
   if ($webserver_security_header_fail_text == undef) {
     # Set some values
     $log_dir = '/var/log/openitc'
-    $lib_dir = '/var/lib/openitcockpit'
+
+    # Share the names used by related resources and their dependencies.
+    $gearman_job_server = 'gearman-job-server'
+    $gearman_worker = 'gearman_worker'
+    $mod_gearman = 'mod_gearman'
+    $nagios = 'nagios'
+    $oitc_cmd = 'oitc_cmd'
+    $oitc_cronjobs = 'oitc_cronjobs'
+    $oitc_name = 'oitc'
+    $graphing = 'openitcockpit-graphing'
+    $application_name = 'openitcockpit'
+    $node = 'openitcockpit-node'
+    $websocket = 'openitcockpit-websocket'
+    $statusengine = 'statusengine'
+
+    $lib_dir = "/var/lib/${application_name}"
+
+    # Check which shared classes can supply web and host settings.
     $nginx_enable = defined(Class['nginx'])
     $basic_settings_enable = defined(Class['basic_settings'])
 
@@ -104,7 +125,7 @@ class openitcockpit::server (
       } else {
         # Use the distribution's standard webserver identity without Nginx integration.
         $webserver_uid_correct = 'www-data'
-        $webserver_gid_correct = 'www-data'
+        $webserver_gid_correct = $webserver_uid_correct
       }
     } else {
       # Preserve the complete webserver identity supplied by the caller.
@@ -115,25 +136,25 @@ class openitcockpit::server (
     # Set webserver notify
     if ($nginx_enable) {
       # Refresh Nginx when its managed web configuration changes.
-      $webserver_notify = Service['nginx']
+      $webserver_notify = Service[$nginx_name]
     } else {
       # Leave webserver notifications unset without Nginx integration.
       $webserver_notify = undef
     }
 
     # Try to get server fdqn
-    if ($server_fdqn == undef) {
+    if ($fqdn == undef) {
       # Use the central server FQDN when available, otherwise use the networking fact.
       if ($basic_settings_enable) {
         # Inherit the public server name from the central settings.
-        $server_fdqn_correct = $basic_settings::server_fdqn
+        $effective_fqdn = $basic_settings::server_fdqn
       } else {
         # Fall back to the host's reported FQDN without central settings.
-        $server_fdqn_correct = $facts['networking']['fqdn']
+        $effective_fqdn = $facts['networking']['fqdn']
       }
     } else {
       # Preserve the caller's public server name.
-      $server_fdqn_correct = $server_fdqn
+      $effective_fqdn = $fqdn
     }
 
     # Create sudo rule for cake
@@ -142,15 +163,19 @@ class openitcockpit::server (
     }
 
     # Create sudo rule for nagios
-    basic_settings::login::sudo { 'openitc_nagios':
-      rule => "Cmnd_Alias OPENITC_NAGIOS_CMD = /opt/openitc/nagios/bin/nagios -v /opt/openitc/nagios/etc/nagios.cfg\nDefaults!OPENITC_NAGIOS_CMD !mail_always\nDefaults!OPENITC_NAGIOS_CMD root_sudo\nnagios ALL = (root) OPENITC_NAGIOS_CMD", # lint:ignore:140chars
+    basic_settings::login::sudo { "openitc_${nagios}":
+      rule => "Cmnd_Alias OPENITC_NAGIOS_CMD = /opt/openitc/${nagios}/bin/${nagios} -v /opt/openitc/${nagios}/etc/${nagios}.cfg\nDefaults!OPENITC_NAGIOS_CMD !mail_always\nDefaults!OPENITC_NAGIOS_CMD root_sudo\n${nagios} ALL = (root) OPENITC_NAGIOS_CMD", # lint:ignore:140chars
     }
 
     # Check if installation dir is given
     if ($install_dir != undef) {
       # Create directory
       $install_dir_correct = $install_dir
-      file { 'openitcockpit_install_dir':
+
+      # Use the same file titles when declaring and referencing managed files.
+      $install_dir_file_title = 'openitcockpit_install_dir'
+
+      file { $install_dir_file_title:
         ensure => directory,
         path   => $install_dir,
         owner  => 'root',
@@ -165,7 +190,7 @@ class openitcockpit::server (
         group   => 'root',
         target  => $install_dir,
         force   => true,
-        require => File['openitcockpit_install_dir'],
+        require => File[$install_dir_file_title],
       }
     } else {
       # Create directory
@@ -183,17 +208,17 @@ class openitcockpit::server (
         "${install_dir_correct}/etc",
         "${install_dir_correct}/etc/carbon",
         "${install_dir_correct}/etc/grafana",
-        "${install_dir_correct}/etc/mod_gearman",
+        "${install_dir_correct}/etc/${mod_gearman}",
         "${install_dir_correct}/etc/mysql",
-        "${install_dir_correct}/etc/nagios",
+        "${install_dir_correct}/etc/${nagios}",
         "${install_dir_correct}/etc/nsta",
-        "${install_dir_correct}/etc/statusengine",
-        "${install_dir_correct}/nagios",
+        "${install_dir_correct}/etc/${statusengine}",
+        "${install_dir_correct}/${nagios}",
         "${install_dir_correct}/receiver",
         $lib_dir,
-        "${lib_dir}/nagios",
-        "${lib_dir}/nagios/backup",
-        "${lib_dir}/nagios/etc",
+        "${lib_dir}/${nagios}",
+        "${lib_dir}/${nagios}/backup",
+        "${lib_dir}/${nagios}/etc",
         "${lib_dir}/receiver",
         "${lib_dir}/receiver/etc",
         "${lib_dir}/var",
@@ -206,8 +231,11 @@ class openitcockpit::server (
         require => File['/opt/openitc'],
     }
 
+    # The package dependency and the update command use this same marker file.
+    $grafana_marker_path = "${install_dir_correct}/etc/grafana/admin_password"
+
     # Start with an empty password marker so the configured password is applied after installation.
-    file { "${install_dir_correct}/etc/grafana/admin_password":
+    file { $grafana_marker_path:
       ensure  => file,
       content => '',
       replace => false,
@@ -218,28 +246,28 @@ class openitcockpit::server (
     }
 
     # Create symlink
-    file { "${install_dir_correct}/nagios/backup":
+    file { "${install_dir_correct}/${nagios}/backup":
       ensure  => 'link',
       owner   => 'root',
       group   => 'root',
-      target  => "${lib_dir}/nagios/backup",
+      target  => "${lib_dir}/${nagios}/backup",
       force   => true,
       require => File[
-        "${install_dir_correct}/nagios",
-        "${lib_dir}/nagios/backup"
+        "${install_dir_correct}/${nagios}",
+        "${lib_dir}/${nagios}/backup"
       ],
     }
 
     # Create symlink
-    file { "${install_dir_correct}/nagios/etc":
+    file { "${install_dir_correct}/${nagios}/etc":
       ensure  => 'link',
       owner   => 'root',
       group   => 'root',
-      target  => "${lib_dir}/nagios/etc",
+      target  => "${lib_dir}/${nagios}/etc",
       force   => true,
       require => File[
-        "${install_dir_correct}/nagios",
-        "${lib_dir}/nagios/etc"
+        "${install_dir_correct}/${nagios}",
+        "${lib_dir}/${nagios}/etc"
       ],
     }
 
@@ -284,7 +312,7 @@ class openitcockpit::server (
 
     # Install package
     package { [
-        'openitcockpit',
+        $application_name,
         'openitcockpit-frontend-angular',
         'openitcockpit-mod-gearman-worker-go-local',
         'openitcockpit-module-design',
@@ -294,9 +322,9 @@ class openitcockpit::server (
         ensure          => installed,
         install_options => ['--no-install-recommends', '--no-install-suggests'],
         require         => File[
-          "${install_dir_correct}/etc/grafana/admin_password",
-          "${install_dir_correct}/nagios/backup",
-          "${install_dir_correct}/nagios/etc",
+          $grafana_marker_path,
+          "${install_dir_correct}/${nagios}/backup",
+          "${install_dir_correct}/${nagios}/etc",
           "${install_dir_correct}/receiver/etc",
           "${install_dir_correct}/var",
           "${install_dir_correct}/logs"
@@ -305,90 +333,90 @@ class openitcockpit::server (
 
     # Create dirs
     file { [
-        "${lib_dir}/nagios/etc/config",
-        "${lib_dir}/nagios/var",
-        "${lib_dir}/nagios/var/archives",
-        "${lib_dir}/nagios/var/cache",
-        "${lib_dir}/nagios/var/log",
-        "${lib_dir}/nagios/var/rw",
-        "${lib_dir}/nagios/var/spool",
-        "${lib_dir}/nagios/var/spool/checkresults",
-        "${lib_dir}/nagios/var/spool/perfdata",
-        "${lib_dir}/nagios/var/stats",
+        "${lib_dir}/${nagios}/etc/config",
+        "${lib_dir}/${nagios}/var",
+        "${lib_dir}/${nagios}/var/archives",
+        "${lib_dir}/${nagios}/var/cache",
+        "${lib_dir}/${nagios}/var/log",
+        "${lib_dir}/${nagios}/var/rw",
+        "${lib_dir}/${nagios}/var/spool",
+        "${lib_dir}/${nagios}/var/spool/checkresults",
+        "${lib_dir}/${nagios}/var/spool/perfdata",
+        "${lib_dir}/${nagios}/var/stats",
       ]:
         ensure  => directory,
-        owner   => 'nagios',
+        owner   => $nagios,
         group   => $webserver_gid,
         mode    => '0755', # Important for internal scripts
-        require => Package['openitcockpit'],
+        require => Package[$application_name],
     }
 
     # Create symlink
-    file { "${install_dir_correct}/nagios/var":
+    file { "${install_dir_correct}/${nagios}/var":
       ensure  => 'link',
       owner   => 'root',
       group   => 'root',
-      target  => "${lib_dir}/nagios/var",
+      target  => "${lib_dir}/${nagios}/var",
       force   => true,
       require => File[
-        "${install_dir_correct}/nagios",
-        "${lib_dir}/nagios/var"
+        "${install_dir_correct}/${nagios}",
+        "${lib_dir}/${nagios}/var"
       ],
     }
 
     # Create nagios config
     file { [
-        "${lib_dir}/nagios/etc/config/servicedependencies",
-        "${lib_dir}/nagios/etc/config/hostdependencies",
-        "${lib_dir}/nagios/etc/config/serviceescalations",
-        "${lib_dir}/nagios/etc/config/servicegroups",
-        "${lib_dir}/nagios/etc/config/services",
-        "${lib_dir}/nagios/etc/config/servicetemplates",
-        "${lib_dir}/nagios/etc/config/hostescalations",
-        "${lib_dir}/nagios/etc/config/hostgroups",
-        "${lib_dir}/nagios/etc/config/timeperiods",
-        "${lib_dir}/nagios/etc/config/contactgroups",
-        "${lib_dir}/nagios/etc/config/contacts",
-        "${lib_dir}/nagios/etc/config/commands",
-        "${lib_dir}/nagios/etc/config/hosts",
-        "${lib_dir}/nagios/etc/config/hosttemplates",
-        "${lib_dir}/nagios/etc/config/defaults",
+        "${lib_dir}/${nagios}/etc/config/servicedependencies",
+        "${lib_dir}/${nagios}/etc/config/hostdependencies",
+        "${lib_dir}/${nagios}/etc/config/serviceescalations",
+        "${lib_dir}/${nagios}/etc/config/servicegroups",
+        "${lib_dir}/${nagios}/etc/config/services",
+        "${lib_dir}/${nagios}/etc/config/servicetemplates",
+        "${lib_dir}/${nagios}/etc/config/hostescalations",
+        "${lib_dir}/${nagios}/etc/config/hostgroups",
+        "${lib_dir}/${nagios}/etc/config/timeperiods",
+        "${lib_dir}/${nagios}/etc/config/contactgroups",
+        "${lib_dir}/${nagios}/etc/config/contacts",
+        "${lib_dir}/${nagios}/etc/config/commands",
+        "${lib_dir}/${nagios}/etc/config/hosts",
+        "${lib_dir}/${nagios}/etc/config/hosttemplates",
+        "${lib_dir}/${nagios}/etc/config/defaults",
       ]:
         ensure  => directory,
         owner   => 'root',
         group   => $webserver_gid_correct,
         mode    => '0755',
-        require => File["${lib_dir}/nagios/etc/config"],
+        require => File["${lib_dir}/${nagios}/etc/config"],
     }
 
     # Create resource config
     file { [
-        "${install_dir_correct}/etc/nagios/nagios.cfg",
-        "${lib_dir}/nagios/etc/resource.cfg",
+        "${install_dir_correct}/etc/${nagios}/${nagios}.cfg",
+        "${lib_dir}/${nagios}/etc/resource.cfg",
       ]:
         ensure  => file,
         replace => false,
-        owner   => 'nagios',
+        owner   => $nagios,
         group   => $webserver_gid_correct,
         mode    => '0644',
         require => File[
-          "${install_dir_correct}/etc/nagios",
-          "${lib_dir}/nagios/etc",
+          "${install_dir_correct}/etc/${nagios}",
+          "${lib_dir}/${nagios}/etc",
         ],
     }
 
     # Set proper permissions
     file { [
         "${install_dir_correct}/etc/grafana/grafana.ini",
-        "${install_dir_correct}/etc/mod_gearman/mod_gearman_neb.conf",
-        "${install_dir_correct}/etc/statusengine/statusengine.toml",
+        "${install_dir_correct}/etc/${mod_gearman}/${mod_gearman}_neb.conf",
+        "${install_dir_correct}/etc/${statusengine}/${statusengine}.toml",
       ]:
         ensure  => file,
         replace => false,
         owner   => 'root',
         group   => $webserver_gid_correct,
         mode    => '0644',
-        require => Package['openitcockpit'],
+        require => Package[$application_name],
     }
 
     # Create dirs
@@ -404,7 +432,7 @@ class openitcockpit::server (
         owner   => $webserver_uid_correct,
         group   => $webserver_gid_correct,
         mode    => '0755', # Important for internal scripts
-        require => Package['openitcockpit'],
+        require => Package[$application_name],
     }
 
     # Create symlink
@@ -461,63 +489,63 @@ class openitcockpit::server (
     }
 
     # Create openitc directory
-    file { '/etc/nginx/openitc':
+    file { "/etc/${nginx_name}/openitc":
       ensure  => directory,
       owner   => 'root',
       group   => 'root',
       mode    => '0700',
-      require => Package['openitcockpit'],
+      require => Package[$application_name],
     }
 
     # Set nginx config
-    file { '/etc/nginx/sites-enabled/openitc':
+    file { "/etc/${nginx_name}/sites-enabled/openitc":
       ensure  => 'link',
       owner   => 'root',
       group   => 'root',
-      target  => '/etc/nginx/sites-available/openitc',
+      target  => "/etc/${nginx_name}/sites-available/openitc",
       force   => true,
-      require => File['/etc/nginx/openitc'],
+      require => File["/etc/${nginx_name}/openitc"],
     }
 
     # Create SSL config file
-    file { '/etc/nginx/openitc/ssl_cert.conf':
+    file { "/etc/${nginx_name}/openitc/ssl_cert.conf":
       ensure  => file,
       content => $ssl_content,
       owner   => 'root',
       group   => 'root',
       mode    => '0600',
-      require => File['/etc/nginx/openitc'],
+      require => File["/etc/${nginx_name}/openitc"],
       notify  => $webserver_notify,
     }
 
     # Create custom config file
-    file { '/etc/nginx/openitc/custom.conf':
+    file { "/etc/${nginx_name}/openitc/custom.conf":
       ensure  => file,
       content => template('openitcockpit/nginx/custom.conf'),
       owner   => 'root',
       group   => 'root',
       mode    => '0600',
-      require => File['/etc/nginx/openitc'],
+      require => File["/etc/${nginx_name}/openitc"],
       notify  => $webserver_notify,
     }
 
     # Check if php FPM is enabled
     if (defined(Class['php8::fpm'])) {
-      php8::fpm::pool { 'oitc':
-        listen => '/run/php/php-fpm-oitc.sock',
+      php8::fpm::pool { $oitc_name:
+        listen => "/run/php/php-fpm-${oitc_name}.sock",
       }
     }
 
     # Share component services between native activation and systemd target integration.
     $component_services = [
-      'gearman-job-server',
-      'gearman_worker',
-      'openitcockpit-node',
-      'openitcockpit-graphing',
-      'openitcockpit-websocket',
-      'oitc_cmd',
-      'oitc_cronjobs.timer',
-      'statusengine',
+      $gearman_job_server,
+      $gearman_worker,
+      $node,
+      $graphing,
+      $websocket,
+      $oitc_cmd,
+      "${oitc_cronjobs}.timer",
+      $statusengine,
     ]
 
     # Disable service
@@ -526,7 +554,7 @@ class openitcockpit::server (
       service { $component_services:
         ensure  => undef,
         enable  => false,
-        require => Package['openitcockpit'],
+        require => Package[$application_name],
       }
 
       # Use the shared reload for unit changes without containing it in this class.
@@ -534,73 +562,73 @@ class openitcockpit::server (
 
       # Create drop in for x target
       if (defined(Class['basic_settings::systemd'])) {
-        basic_settings::systemd::drop_in { 'openitcockpit_gearman_job_server_dependency':
+        basic_settings::systemd::drop_in { "${application_name}_gearman_job_server_dependency":
           target_unit => "${basic_settings::systemd::cluster_id}-services.target",
           unit        => {
-            'BindsTo'   => 'gearman-job-server.service',
+            'BindsTo'   => "${gearman_job_server}.service",
           },
           require     => Basic_settings::Systemd::Target["${basic_settings::systemd::cluster_id}-services"],
         }
 
         # Tie the services target to the Gearman worker lifecycle.
-        basic_settings::systemd::drop_in { 'openitcockpit_gearman_worker_dependency':
+        basic_settings::systemd::drop_in { "${application_name}_${gearman_worker}_dependency":
           target_unit => "${basic_settings::systemd::cluster_id}-services.target",
           unit        => {
-            'BindsTo'   => 'gearman_worker.service',
+            'BindsTo'   => "${gearman_worker}.service",
           },
           require     => Basic_settings::Systemd::Target["${basic_settings::systemd::cluster_id}-services"],
         }
 
         # Tie the production target to the OpenITCOCKPIT node service lifecycle.
-        basic_settings::systemd::drop_in { 'openitcockpit_node_dependency':
+        basic_settings::systemd::drop_in { "${application_name}_node_dependency":
           target_unit => "${basic_settings::systemd::cluster_id}-production.target",
           unit        => {
-            'BindsTo'   => 'openitcockpit-node.service',
+            'BindsTo'   => "${node}.service",
           },
           require     => Basic_settings::Systemd::Target["${basic_settings::systemd::cluster_id}-production"],
         }
 
         # Tie the production target to the graphing service lifecycle.
-        basic_settings::systemd::drop_in { 'openitcockpit_graphing_dependency':
+        basic_settings::systemd::drop_in { "${application_name}_graphing_dependency":
           target_unit => "${basic_settings::systemd::cluster_id}-production.target",
           unit        => {
-            'BindsTo'   => 'openitcockpit-graphing.service',
+            'BindsTo'   => "${graphing}.service",
           },
           require     => Basic_settings::Systemd::Target["${basic_settings::systemd::cluster_id}-production"],
         }
 
         # Tie the services target to the monitoring websocket server lifecycle.
-        basic_settings::systemd::drop_in { 'openitcockpit_websocket_server_dependency':
+        basic_settings::systemd::drop_in { "${application_name}_websocket_server_dependency":
           target_unit => "${basic_settings::systemd::cluster_id}-services.target",
           unit        => {
-            'BindsTo'   => 'openitcockpit-websocket.service',
+            'BindsTo'   => "${websocket}.service",
           },
           require     => Basic_settings::Systemd::Target["${basic_settings::systemd::cluster_id}-services"],
         }
 
         # Tie the services target to the monitoring command processor lifecycle.
-        basic_settings::systemd::drop_in { 'openitcockpit_oitc_cmd_dependency':
+        basic_settings::systemd::drop_in { "${application_name}_${oitc_cmd}_dependency":
           target_unit => "${basic_settings::systemd::cluster_id}-services.target",
           unit        => {
-            'BindsTo'   => 'oitc_cmd.service',
+            'BindsTo'   => "${oitc_cmd}.service",
           },
           require     => Basic_settings::Systemd::Target["${basic_settings::systemd::cluster_id}-services"],
         }
 
         # Tie the helpers target to the monitoring cron timer lifecycle.
-        basic_settings::systemd::drop_in { 'openitcockpit_oitc_cronjobs_dependency':
+        basic_settings::systemd::drop_in { "${application_name}_${oitc_cronjobs}_dependency":
           target_unit => "${basic_settings::cluster_id}-helpers.target",
           unit        => {
-            'BindsTo'   => 'oitc_cronjobs.timer',
+            'BindsTo'   => "${oitc_cronjobs}.timer",
           },
           require     => Basic_settings::Systemd::Target["${basic_settings::cluster_id}-helpers"],
         }
 
         # Tie the services target to the status engine lifecycle.
-        basic_settings::systemd::drop_in { 'openitcockpit_statusengine_dependency':
+        basic_settings::systemd::drop_in { "${application_name}_${statusengine}_dependency":
           target_unit => "${basic_settings::systemd::cluster_id}-services.target",
           unit        => {
-            'BindsTo'   => 'statusengine.service',
+            'BindsTo'   => "${statusengine}.service",
           },
           require     => Basic_settings::Systemd::Target["${basic_settings::systemd::cluster_id}-services"],
         }
@@ -631,94 +659,94 @@ class openitcockpit::server (
           'UMask'          => '0027',
       })
 
-      basic_settings::systemd::drop_in { 'openitcockpit_gearman_job_server_settings':
-        target_unit => 'gearman-job-server.service',
+      basic_settings::systemd::drop_in { "${application_name}_gearman_job_server_settings":
+        target_unit => "${gearman_job_server}.service",
         unit        => $unit,
         service     => $service_shared_files,
-        require     => Package['openitcockpit'],
+        require     => Package[$application_name],
       }
 
       # The Gearman worker writes executable files that must stay world-readable
       # and executable, so it intentionally inherits the default 0022 umask.
-      basic_settings::systemd::drop_in { 'openitcockpit_gearman_worker_settings':
-        target_unit => 'gearman_worker.service',
+      basic_settings::systemd::drop_in { "${application_name}_${gearman_worker}_settings":
+        target_unit => "${gearman_worker}.service",
         unit        => $unit,
         service     => $service_base,
-        require     => Package['openitcockpit'],
+        require     => Package[$application_name],
       }
 
       # Apply shared file permissions and failure notifications to the node service.
-      basic_settings::systemd::drop_in { 'openitcockpit_node_settings':
-        target_unit => 'openitcockpit-node.service',
+      basic_settings::systemd::drop_in { "${application_name}_node_settings":
+        target_unit => "${node}.service",
         unit        => $unit,
         service     => $service_shared_files,
-        require     => Package['openitcockpit'],
+        require     => Package[$application_name],
       }
 
       # Apply shared file permissions and failure notifications to the graphing service.
-      basic_settings::systemd::drop_in { 'openitcockpit_graphing_settings':
-        target_unit => 'openitcockpit-graphing.service',
+      basic_settings::systemd::drop_in { "${application_name}_graphing_settings":
+        target_unit => "${graphing}.service",
         unit        => $unit,
         service     => $service_shared_files,
-        require     => Package['openitcockpit'],
+        require     => Package[$application_name],
       }
 
       # Apply shared file permissions and failure notifications to the websocket service.
-      basic_settings::systemd::drop_in { 'openitcockpit_websocket_settings':
-        target_unit => 'openitcockpit-websocket.service',
+      basic_settings::systemd::drop_in { "${application_name}_websocket_settings":
+        target_unit => "${websocket}.service",
         unit        => $unit,
         service     => $service_shared_files,
-        require     => Package['openitcockpit'],
+        require     => Package[$application_name],
       }
 
       # Apply shared file permissions and failure notifications to the command processor.
-      basic_settings::systemd::drop_in { 'openitcockpit_oitc_cmd_settings':
-        target_unit => 'oitc_cmd.service',
+      basic_settings::systemd::drop_in { "${application_name}_${oitc_cmd}_settings":
+        target_unit => "${oitc_cmd}.service",
         unit        => $unit,
         service     => $service_shared_files,
-        require     => Package['openitcockpit'],
+        require     => Package[$application_name],
       }
 
       # Apply the shared policy to the cron service executed by the timer.
-      basic_settings::systemd::drop_in { 'openitcockpit_oitc_cronjobs_settings':
-        target_unit => 'oitc_cronjobs.service', # oitc_cronjobs.timer
+      basic_settings::systemd::drop_in { "${application_name}_${oitc_cronjobs}_settings":
+        target_unit => "${oitc_cronjobs}.service", # oitc_cronjobs.timer
         unit        => $unit,
         service     => $service_shared_files,
-        require     => Package['openitcockpit'],
+        require     => Package[$application_name],
       }
 
       # Apply shared file permissions and failure notifications to the status engine.
-      basic_settings::systemd::drop_in { 'openitcockpit_statusengine_settings':
-        target_unit => 'statusengine.service',
+      basic_settings::systemd::drop_in { "${application_name}_${statusengine}_settings":
+        target_unit => "${statusengine}.service",
         unit        => $unit,
         service     => $service_shared_files,
-        require     => Package['openitcockpit'],
+        require     => Package[$application_name],
       }
     } else {
       # Enable service
       service { $component_services:
         ensure  => true,
         enable  => true,
-        require => Package['openitcockpit'],
+        require => Package[$application_name],
       }
     }
 
     # Update grafana admin password
     # Escape Grafana paths and password before building the reset commands.
     $grafana_password_shell = stdlib::shell_escape($grafana_password.unwrap)
-    $grafana_password_file_shell = stdlib::shell_escape("${install_dir_correct}/etc/grafana/admin_password")
+    $grafana_password_file_shell = stdlib::shell_escape($grafana_marker_path)
     $grafana_graphing_dir_shell = stdlib::shell_escape("${install_dir_correct}/docker/container/graphing")
     $installation_done_file_shell = stdlib::shell_escape("${install_dir_correct}/etc/.installation_done")
-    $grafana_password_update_script = "umask 077 && /usr/bin/printf %s ${grafana_password_shell} > ${grafana_password_file_shell} && cd ${grafana_graphing_dir_shell} && /usr/bin/docker exec -i graphing-grafana-1 grafana-cli --homepath=/usr/share/grafana --config=/etc/openitcockpit/grafana/grafana.ini admin reset-admin-password ${grafana_password_shell}" # lint:ignore:140chars
+    $grafana_password_update_script = "umask 077 && /usr/bin/printf %s ${grafana_password_shell} > ${grafana_password_file_shell} && cd ${grafana_graphing_dir_shell} && /usr/bin/docker exec -i graphing-grafana-1 grafana-cli --homepath=/usr/share/grafana --config=/etc/${application_name}/grafana/grafana.ini admin reset-admin-password ${grafana_password_shell}" # lint:ignore:140chars
     $grafana_password_check_script = "test -f ${installation_done_file_shell} && ( ! [ -f ${grafana_password_file_shell} ] || ! /usr/bin/grep -qxF ${grafana_password_shell} ${grafana_password_file_shell} )" # lint:ignore:140chars
 
     # Escape the complete reset and guard scripts before passing them to sh -c.
     $grafana_password_update_script_shell = stdlib::shell_escape($grafana_password_update_script)
     $grafana_password_check_script_shell = stdlib::shell_escape($grafana_password_check_script)
-    exec { 'openitcockpit_grafana_admin_pw':
+    exec { "${application_name}_grafana_admin_pw":
       command => Sensitive.new("/bin/sh -c ${grafana_password_update_script_shell}"),
       onlyif  => Sensitive.new("/bin/sh -c ${grafana_password_check_script_shell}"),
-      require => Package['coreutils', 'grep', 'openitcockpit'],
+      require => Package['coreutils', 'grep', $application_name],
     }
   } else {
     fail($webserver_security_header_fail_text)

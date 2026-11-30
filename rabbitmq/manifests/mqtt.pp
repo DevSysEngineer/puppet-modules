@@ -56,8 +56,12 @@ class rabbitmq::mqtt (
   if (defined(Class['rabbitmq::management']) and defined(Class['rabbitmq::tcp'])) {
     # MQTT always serves TLS, so it needs the complete AMQP certificate set.
     if ($rabbitmq::tcp::tls_allow) {
+      # Share the names used by related resources and their dependencies.
+      $rabbitmq = 'rabbitmq'
+      $plugin = 'rabbitmq_mqtt'
+
       # Enable the MQTT plugin before writing its listener configuration.
-      rabbitmq::plugin { 'rabbitmq_mqtt': }
+      rabbitmq::plugin { $plugin: }
 
       # Create the MQTT vhost unless the deployment already manages it.
       if (!defined(Rabbitmq::Management::Vhost[$vhost])) {
@@ -65,16 +69,16 @@ class rabbitmq::mqtt (
       }
 
       # Manage the MQTT listeners without anonymous access.
-      file { '/etc/rabbitmq/conf.d/mqtt.conf':
+      file { "/etc/${rabbitmq}/conf.d/mqtt.conf":
         ensure  => file,
         content => template('rabbitmq/mqtt.conf'),
-        owner   => 'rabbitmq',
-        group   => 'rabbitmq',
+        owner   => $rabbitmq,
+        group   => $rabbitmq,
         mode    => '0600',
-        notify  => Service['rabbitmq-server'],
+        notify  => Service["${rabbitmq}-server"],
         require => [
-          File['rabbitmq_config_dir'],
-          Rabbitmq::Plugin['rabbitmq_mqtt'],
+          File["${rabbitmq}_config_dir"],
+          Rabbitmq::Plugin[$plugin],
         ],
       }
     } else {

@@ -113,44 +113,59 @@ class nginx (
 ) {
   # Set some values
   $monitoring_enable = defined(Class['basic_settings::monitoring'])
-  $config = '/etc/nginx/conf.d'
+
+  # Share the names used by related resources and their dependencies.
+  $apache2_package = 'apache2'
+  $coreutils_package = 'coreutils'
+  $fastcgi_params = 'fastcgi_params'
+  $fastcgi_php = 'fastcgi_php'
+  $fastcgi_params_file_title = 'nginx_fastcgi_params'
+  $full_package = 'nginx-full'
+  $webserver = 'nginx'
+  $quic_name = 'nginx_quic'
+  $snippets_file_title = 'nginx_snippets'
+  $unavailable_name = 'nginx_unavailable'
+  $sites_enabled = 'sites-enabled'
+  $systemd_daemon_reload_exec = 'systemd_daemon_reload'
+
+  $config = "/etc/${webserver}/conf.d"
   $default_config = "${config}/default.conf"
 
   # Monitoring shares the service configuration path and uses Nginx binary defaults for the package prefix.
-  $config_file = '/etc/nginx/nginx.conf'
+  $config_file = "/etc/${webserver}/${webserver}.conf"
 
   # Supply shared command tools for vhost cleanup and certificate monitoring.
-  stdlib::ensure_packages('coreutils', {
+  stdlib::ensure_packages($coreutils_package, {
     'ensure'          => 'installed',
     'install_options' => ['--no-install-recommends', '--no-install-suggests'],
   })
 
   # Remove unnecessary package
-  package { 'apache2':
+  package { $apache2_package:
     ensure => purged,
   }
 
   # Install Nginx
   case $package {
-    'nginx-full': {
+    $full_package: {
       # Install Nginx package
-      package { ['nginx', 'nginx-full']:
+      package { [$webserver, $full_package]:
         ensure          => installed,
         install_options => ['--no-install-recommends', '--no-install-suggests'],
-        require         => Package['apache2'],
+        require         => Package[$apache2_package],
       }
     }
     default: {
       # Remove unnecessary package
-      package { 'nginx-full':
+      package { $full_package:
         ensure => purged,
       }
 
       # Install Nginx package
-      package { 'nginx':
+      package { $webserver:
         ensure          => installed,
         install_options => ['--no-install-recommends', '--no-install-suggests'],
-        require         => Package['apache2', 'nginx-full'],
+        require         => Package[$apache2_package, $full_package],
       }
     }
   }
@@ -160,12 +175,12 @@ class nginx (
     package { 'python3-certbot-nginx':
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
-      require         => Package['apache2'],
+      require         => Package[$apache2_package],
     }
   }
 
   # Set PID file
-  $pid = '/run/nginx.pid'
+  $pid = "/run/${webserver}.pid"
 
   # Shared targets control startup under systemd; otherwise Puppet enables and starts Nginx directly.
   $systemd_enable = defined(Package['systemd'])
@@ -173,10 +188,10 @@ class nginx (
   $service_enable = $systemd_enable ? { true => false, default => true }
 
   # Manage the Nginx service after its package is installed.
-  service { 'nginx':
+  service { $webserver:
     ensure  => $service_ensure,
     enable  => $service_enable,
-    require => Package['nginx'],
+    require => Package[$webserver],
   }
 
   # Disable service
@@ -185,14 +200,14 @@ class nginx (
     include basic_settings::systemd::reload
 
     # Load changed units before managing this service.
-    Exec['systemd_daemon_reload'] -> Service['nginx']
+    Exec[$systemd_daemon_reload_exec] -> Service[$webserver]
 
     # Create drop in for x target
     if (defined(Class['basic_settings::systemd'])) {
-      basic_settings::systemd::drop_in { 'nginx_dependency':
+      basic_settings::systemd::drop_in { "${webserver}_dependency":
         target_unit => "${basic_settings::systemd::cluster_id}-${target}.target",
         unit        => {
-          'BindsTo'   => 'nginx.service',
+          'BindsTo'   => "${webserver}.service",
         },
         require     => Basic_settings::Systemd::Target["${basic_settings::systemd::cluster_id}-${target}"],
       }
@@ -210,8 +225,8 @@ class nginx (
     }
 
     # Create drop in for nginx service
-    basic_settings::systemd::drop_in { 'nginx_settings':
-      target_unit => 'nginx.service',
+    basic_settings::systemd::drop_in { "${webserver}_settings":
+      target_unit => "${webserver}.service",
       unit        => $unit,
       service     => {
         'LimitNOFILE'             => $limit_file,
@@ -230,24 +245,24 @@ class nginx (
         'SystemCallArchitectures' => 'native',
         'UMask'                   => '0077',
       },
-      require     => Package['nginx'],
-      before      => Exec['systemd_daemon_reload'],
+      require     => Package[$webserver],
+      before      => Exec[$systemd_daemon_reload_exec],
     }
 
     # Older Linux kernels charge QUIC BPF maps against the service's locked-memory limit.
-    @basic_settings::systemd::drop_in { 'nginx_quic':
-      target_unit => 'nginx.service',
+    @basic_settings::systemd::drop_in { $quic_name:
+      target_unit => "${webserver}.service",
       service     => {
         'LimitMEMLOCK' => 'infinity',
       },
-      require     => Package['nginx'],
-      notify      => Service['nginx'],
+      require     => Package[$webserver],
+      notify      => Service[$webserver],
     }
   }
 
   # Create service check
   if ($monitoring_enable and $basic_settings::monitoring::package != 'none') {
-    basic_settings::monitoring::service { 'nginx': }
+    basic_settings::monitoring::service { $webserver: }
 
     # One executable serves all vhost registrations; only the main daemon configuration is templated.
     $monitoring_cert_packages = [
@@ -267,9 +282,9 @@ class nginx (
     # Prepare the shared certificate check content and package dependencies.
     $monitoring_cert_required_packages = concat(
       $monitoring_cert_packages,
-      ['coreutils', 'nginx'],
+      [$coreutils_package, $webserver],
     )
-    $nginx_config_shell = stdlib::shell_escape($config_file)
+    $config_shell = stdlib::shell_escape($config_file)
     $monitoring_cert_content = template('nginx/check_nginx_cert')
     $monitoring_cert_ensure = present
     $monitoring_cert_require = [
@@ -284,7 +299,7 @@ class nginx (
   }
 
   # Own one executable for all certificate registrations and remove it when monitoring is disabled.
-  basic_settings::monitoring::custom { 'nginx_cert':
+  basic_settings::monitoring::custom { "${webserver}_cert":
     ensure   => $monitoring_cert_ensure,
     check    => $monitoring_cert_content,
     register => false,
@@ -292,21 +307,21 @@ class nginx (
   }
 
   # Workers own the logs, and the local logrotate wrapper recreates them for this same runtime user.
-  file { '/var/log/nginx':
+  file { "/var/log/${webserver}":
     ensure  => directory,
     owner   => $run_user,
     group   => $run_group,
     mode    => '0750',
-    require => Package['nginx'],
+    require => Package[$webserver],
   }
 
   # Keep the cache traversable by the configured worker identity without granting access to other users.
-  file { '/var/cache/nginx':
+  file { "/var/cache/${webserver}":
     ensure  => directory,
     owner   => $run_user,
     group   => $run_group,
     mode    => '0750',
-    require => Package['nginx'],
+    require => Package[$webserver],
   }
 
   # The privileged Nginx master loads configuration that may contain private upstream settings.
@@ -316,21 +331,21 @@ class nginx (
     group   => 'root',
     mode    => '0600',
     content => template('nginx/global.conf'),
-    notify  => Service['nginx'],
-    require => Package['nginx'],
+    notify  => Service[$webserver],
+    require => Package[$webserver],
   }
 
   # Reload systemd as well as Nginx when retiring the shared QUIC configuration.
   $quic_notify = $systemd_enable ? {
     true    => [
-      Exec['systemd_daemon_reload'],
-      Service['nginx'],
+      Exec[$systemd_daemon_reload_exec],
+      Service[$webserver],
     ],
-    default => Service['nginx'],
+    default => Service[$webserver],
   }
 
   # Own the configuration directories and purge retired vhosts and unused shared QUIC and connection-upgrade files.
-  file { [$config, '/etc/nginx/sites-enabled']:
+  file { [$config, "/etc/${webserver}/${sites_enabled}"]:
     ensure  => directory,
     owner   => 'root',
     group   => 'root',
@@ -339,23 +354,23 @@ class nginx (
     force   => true,
     recurse => true,
     notify  => $quic_notify,
-    require => Package['nginx'],
+    require => Package[$webserver],
   }
 
   # HTTP/3 vhosts realize this single fragment because quic_bpf is valid only in the main context.
-  @file { 'nginx_quic':
+  @file { $quic_name:
     ensure  => file,
     path    => "${config}/0-quic.main",
     owner   => 'root',
     group   => 'root',
     mode    => '0600',
     content => "# Managed by puppet\nquic_bpf on;\n",
-    notify  => Service['nginx'],
+    notify  => Service[$webserver],
     require => File[$config],
   }
 
   # Vhosts using $connection_upgrade share one HTTP-context map; the directory purge removes it after the last user.
-  @file { 'nginx_connection_upgrade':
+  @file { "${webserver}_connection_upgrade":
     ensure  => file,
     path    => "${config}/0-connection-upgrade.conf",
     source  => 'puppet:///modules/nginx/connection_upgrade.conf',
@@ -363,17 +378,17 @@ class nginx (
     group   => 'root',
     mode    => '0600',
     require => File[$config],
-    before  => Service['nginx'],
+    before  => Service[$webserver],
   }
 
   # Create snippets directory
-  file { 'nginx_snippets':
+  file { $snippets_file_title:
     ensure  => directory,
-    path    => '/etc/nginx/snippets',
+    path    => "/etc/${webserver}/snippets",
     owner   => 'root',
     group   => 'root',
     mode    => '0700',
-    require => Package['nginx'],
+    require => Package[$webserver],
   }
 
   # Keep the default site independent of application files and backends.
@@ -395,12 +410,12 @@ class nginx (
   }
 
   # Workers only need read access to the public landing page.
-  file { '/etc/nginx/landing.html':
+  file { "/etc/${webserver}/landing.html":
     ensure  => file,
     owner   => 'root',
     group   => $run_group,
     mode    => '0640',
-    require => Package['nginx'],
+    require => Package[$webserver],
     *       => $landing_file,
   }
 
@@ -420,99 +435,99 @@ class nginx (
   nginx_default_config { $default_config:
     baseline => $landing_addresses,
     servers  => $default_servers,
-    require  => File[$config, '/etc/nginx/landing.html', '/etc/nginx/sites-enabled'],
-    before   => Service['nginx'],
+    require  => File[$config, "/etc/${webserver}/landing.html", "/etc/${webserver}/${sites_enabled}"],
+    before   => Service[$webserver],
   }
 
   # Create security directory
-  file { 'nginx_security':
+  file { "${webserver}_security":
     ensure  => directory,
-    path    => '/etc/nginx/security',
+    path    => "/etc/${webserver}/security",
     owner   => 'root',
     group   => $run_group,
     mode    => '0710',
-    require => Package['nginx'],
+    require => Package[$webserver],
   }
 
   # Keep shared error pages readable by workers without granting them write access.
-  file { '/etc/nginx/errors':
+  file { "/etc/${webserver}/errors":
     ensure  => directory,
     owner   => 'root',
     group   => $run_group,
     mode    => '0710',
-    require => Package['nginx'],
+    require => Package[$webserver],
   }
 
   # Remove the former standalone stylesheet after installing the self-contained page.
-  file { 'nginx_unavailable_css':
+  file { "${unavailable_name}_css":
     ensure  => absent,
-    path    => '/etc/nginx/errors/unavailable.css',
-    require => File['nginx_unavailable'],
+    path    => "/etc/${webserver}/errors/unavailable.css",
+    require => File[$unavailable_name],
   }
 
   # Install both languages and their styling as one static HTML file.
-  file { 'nginx_unavailable':
+  file { $unavailable_name:
     ensure  => file,
-    path    => '/etc/nginx/errors/unavailable.html',
+    path    => "/etc/${webserver}/errors/unavailable.html",
     source  => 'puppet:///modules/nginx/unavailable.html',
     owner   => 'root',
     group   => $run_group,
     mode    => '0640',
-    require => File['/etc/nginx/errors'],
-    before  => Service['nginx'],
+    require => File["/etc/${webserver}/errors"],
+    before  => Service[$webserver],
   }
 
   # Create ssl directory
-  file { 'nginx_ssl':
+  file { "${webserver}_ssl":
     ensure  => directory,
-    path    => '/etc/nginx/ssl',
+    path    => "/etc/${webserver}/ssl",
     owner   => 'root',
     group   => 'root',
     mode    => '0700',
-    require => Package['nginx'],
+    require => Package[$webserver],
   }
 
   # Create FastCGI config
-  file { 'nginx_fastcgi_params':
+  file { $fastcgi_params_file_title:
     ensure => file,
-    path   => '/etc/nginx/fastcgi_params',
+    path   => "/etc/${webserver}/${fastcgi_params}",
     source => 'puppet:///modules/nginx/fastcgi_params',
     owner  => 'root',
     group  => 'root',
     mode   => '0600',
-    notify => Service['nginx'],
+    notify => Service[$webserver],
   }
 
   # Create FastCGI PHP config
-  file { 'nginx_fastcgi_php':
+  file { "${webserver}_${fastcgi_php}":
     ensure  => file,
-    path    => '/etc/nginx/snippets/fastcgi_php.conf',
+    path    => "/etc/${webserver}/snippets/${fastcgi_php}.conf",
     source  => 'puppet:///modules/nginx/fastcgi_php.conf',
     owner   => 'root',
     group   => 'root',
     mode    => '0600',
-    require => File['nginx_fastcgi_params', 'nginx_snippets'],
-    notify  => Service['nginx'],
+    require => File[$fastcgi_params_file_title, $snippets_file_title],
+    notify  => Service[$webserver],
   }
 
   # Remove wrong FastCGI config
   file { [
-      '/etc/nginx/fastcgi.conf',
-      '/etc/nginx/snippets/fastcgi-php.conf',
-      '/etc/nginx/snippets/fastcgi_params-php',
+      "/etc/${webserver}/fastcgi.conf",
+      "/etc/${webserver}/snippets/fastcgi-php.conf",
+      "/etc/${webserver}/snippets/${fastcgi_params}-php",
     ]:
       ensure  => absent,
-      require => File['nginx_snippets'],
+      require => File[$snippets_file_title],
   }
 
   # Check if logrotate package exists
   if (defined(Package['logrotate'])) {
-    basic_settings::io::logrotate { 'nginx':
-      path           => '/var/log/nginx/*.log',
+    basic_settings::io::logrotate { $webserver:
+      path           => "/var/log/${webserver}/*.log",
       frequency      => 'daily',
       compress_delay => true,
       create_user    => $run_user,
-      rotate_post    => "if [ -f /var/run/nginx.pid ]; then\n\t\tkill -USR1 \"\$(/usr/bin/cat /var/run/nginx.pid)\"\n\tfi",
+      rotate_post    => "if [ -f /var/run/${webserver}.pid ]; then\n\t\tkill -USR1 \"\$(/usr/bin/cat /var/run/${webserver}.pid)\"\n\tfi",
     }
   }
 }

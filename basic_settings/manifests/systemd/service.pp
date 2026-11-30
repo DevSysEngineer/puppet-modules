@@ -62,7 +62,7 @@
 # @param service
 #   Key/value settings rendered into the `[Service]` section.
 #
-# @param service_subscribe
+# @param subscriptions
 #   Optional resources subscribed by the Puppet `service` resource.
 #
 # @param unit
@@ -85,12 +85,15 @@ define basic_settings::systemd::service (
   Optional[String]          $monitoring_package                  = undef,
   Integer[1]                $monitoring_timeout                  = 10,
   Hash                      $service                             = {},
-  Optional[Array]           $service_subscribe                   = undef,
+  Optional[Array]           $subscriptions                       = undef,
   Hash                      $unit                                = {},
 ) {
+  # Share the names used by related resources and their dependencies.
+  $systemd_name = 'systemd'
+
   # Check if systemd package is not defined
-  if (!defined(Package['systemd'])) {
-    package { 'systemd':
+  if (!defined(Package[$systemd_name])) {
+    package { $systemd_name:
       ensure          => installed,
       install_options => ['--no-install-recommends', '--no-install-suggests'],
     }
@@ -100,14 +103,14 @@ define basic_settings::systemd::service (
   include basic_settings::systemd::reload
 
   # Create systemd service file
-  file { "/etc/systemd/system/${name}.service":
+  file { "/etc/${systemd_name}/system/${name}.service":
     ensure  => $ensure,
     content => template('basic_settings/systemd/service'),
     owner   => 'root',
     group   => 'root',
     mode    => '0644', # See issue https://github.com/systemd/systemd/issues/770
     notify  => Exec[$daemon_reload],
-    require => Package['systemd'],
+    require => Package[$systemd_name],
   }
 
   # Set service
@@ -115,8 +118,8 @@ define basic_settings::systemd::service (
     # Enable service
     service { $name:
       enable    => $enable,
-      require   => File["/etc/systemd/system/${name}.service"],
-      subscribe => $service_subscribe,
+      require   => File["/etc/${systemd_name}/system/${name}.service"],
+      subscribe => $subscriptions,
     }
 
     # Check if we need to monitoring this service

@@ -3,7 +3,7 @@ return [
     'Email' => [
         'default' => [
             'transport' => 'default',
-            'from'      => 'openitcockpit@<%= @server_fdqn_correct %>'
+            'from'      => 'openitcockpit@<%= @effective_fqdn %>'
         ],
     ],
     'EmailTransport' => [

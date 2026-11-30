@@ -43,12 +43,18 @@ define netplanio::wifi (
   Optional[String]          $ip_version    = undef,
   Boolean                   $optional      = false,
 ) {
+  # Use the same exec titles in refresh and ordering relationships.
+  $apply_exec = 'netplanio_apply'
+
   # Require the Netplan parent before contributing wireless configuration.
   if (defined(Class['netplanio'])) {
     # Provision wireless dependencies and configuration only for a present entry.
     if ($ensure == present) {
+      # Reuse the package titles in installation and dependency declarations.
+      $wpasupplicant_package = 'wpasupplicant'
+
       # Activate the optional package owned by the required parent class.
-      realize(Package['wpasupplicant'])
+      realize(Package[$wpasupplicant_package])
 
       # Get interface
       if ($interface == undef) {
@@ -114,8 +120,8 @@ define netplanio::wifi (
         owner   => 'root',
         group   => 'root',
         mode    => '0600',
-        notify  => Exec['netplanio_apply'],
-        require => Package['netplan.io', 'wpasupplicant'],
+        notify  => Exec[$apply_exec],
+        require => Package['netplan.io', $wpasupplicant_package],
       }
 
       # Force WiFi runtime power management to "on" for stable connectivity.
@@ -133,7 +139,7 @@ define netplanio::wifi (
       # Remove config
       file { "/etc/netplan/${name}.yaml":
         ensure => absent,
-        notify => Exec['netplanio_apply'],
+        notify => Exec[$apply_exec],
       }
     }
   } else {

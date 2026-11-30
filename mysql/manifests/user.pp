@@ -65,18 +65,23 @@ define mysql::user (
       $config_require = []
     }
 
+    # Select the authentication plugin and stored hash format for the server profile.
+    $stored_hash_format = 'authentication_string'
+    $profile_without_native_auth = 'modern_without_native'
+    $native_auth_plugin = 'mysql_native_password'
+
     # The class owns root authentication; ordinary users retain their version and password_latency selection.
     if (!$root_account or $mysql::root_authentication == undef) {
       # Select SQL syntax and plugin requirements once for the helper and SQL rendering.
       case $mysql::version_profile {
         'native': {
           # MySQL 5.7 retains native authentication while using log-redactable account statements.
-          $authentication = 'mysql_native_password'
+          $authentication = $native_auth_plugin
         }
-        'modern', 'modern_without_native': {
+        'modern', $profile_without_native_auth: {
           # Only the explicit compatibility selection requests the native authentication plugin.
           $authentication = $password_latency ? {
-            'authentication_string' => 'mysql_native_password',
+            $stored_hash_format => $native_auth_plugin,
             default                 => 'default',
           }
         }
@@ -91,7 +96,11 @@ define mysql::user (
     }
 
     # Retiring an account does not require its old plugin to remain available.
-    if ($ensure == 'absent' or $authentication != 'mysql_native_password' or $mysql::version_profile != 'modern_without_native') {
+    if ($ensure == 'absent' or $authentication != $native_auth_plugin or $mysql::version_profile != $profile_without_native_auth) {
+      # Build the related settings from their shared names.
+      $drop = 'drop'
+      $inspect = 'inspect'
+
       # Render native client input only when the desired account uses it.
       if ($ensure == 'present') {
         # Reuse the option-file encoder used by the administrative configuration.
@@ -101,11 +110,11 @@ define mysql::user (
           default       => assert_type(Sensitive[String], $password),
         }
         $client_input = { 'cnf' => template('mysql/client.cnf') }
-        $statements = ['inspect', 'drop', 'create', 'alter']
+        $statements = [$inspect, $drop, 'create', 'alter']
       } else {
         # Retirement needs account selectors only, without rendering a password.
         $client_input = {}
-        $statements = ['inspect', 'drop']
+        $statements = [$inspect, $drop]
       }
 
       # Keep the existing SQL encoder for both the credential check and mutation.
@@ -154,7 +163,7 @@ define mysql::user (
         ], $config_require),
       }
     } else {
-      fail('mysql::user password_latency=authentication_string requests mysql_native_password for present on MySQL 9.7; use the default method') # lint:ignore:140chars
+      fail("mysql::user password_latency=${stored_hash_format} requests ${native_auth_plugin} for present on MySQL 9.7; use the default method") # lint:ignore:140chars
     }
   } else {
     fail('Class mysql is not defined, but is required for mysql::user')
