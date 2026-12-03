@@ -10,15 +10,18 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     networks:
       - nextcloud-aio
-<% if @server_name -%>
+<% unless @extra_hosts_correct.empty? -%>
     extra_hosts:
-      - "<%= @server_name %>:host-gateway"
+<% @extra_hosts_correct.each do |host_mapping| -%>
+      - <%= host_mapping.to_json %>
+<% end -%>
 <% end -%>
     ports:
       - "127.0.0.1:${AIO_ADMIN_PORT:-8080}:8080"
     environment:
       APACHE_PORT: ${APACHE_PORT:-11000}
       APACHE_IP_BINDING: 127.0.0.1
+      AIO_EXTRA_HOSTS: <%= @extra_hosts_correct.join(',').to_json %>
 
 volumes:
   nextcloud_aio_mastercontainer:

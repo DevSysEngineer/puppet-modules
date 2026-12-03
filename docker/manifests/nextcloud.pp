@@ -137,6 +137,13 @@
 #   AIO's containers and then the mastercontainer, and follow the Compose removal contract. Absent removes the
 #   project directory, including its local backup directory; preserve backups elsewhere first. AIO volumes remain.
 #
+# @param extra_hosts
+#   Array of additional host mappings, defaulting to []. Supply one hostname:host-gateway or hostname:IP per string.
+#   Use a single target per hostname and unbracketed IPv6 addresses without prefixes or zone IDs. Entries follow
+#   the automatic server_name mapping and also work without it. Exact duplicates keep their first position.
+#   Compose extra_hosts configures the mastercontainer. AIO_EXTRA_HOSTS passes the same list to containers AIO
+#   creates. An empty list omits Compose extra_hosts and explicitly disables AIO's default mapping.
+#
 # @param files_max_chunk_size
 #   Maximum upload chunk size in bytes, written through OCC `config:app:set files max_chunk_size`.
 #   Defaults to 10485760 (10 MiB); 0 disables chunking.
@@ -186,17 +193,9 @@
 #   port 80 is also unavailable when either Nginx proxy is enabled.
 #
 # @param server_name
-#   Optional public hostname for Nextcloud; defaults to undef. Configure this same domain in the AIO interface.
-#   When set, also maps this hostname to host-gateway in the mastercontainer through Compose extra_hosts.
-#   Present deployments copy that mapping to nextcloud-aio-* siblings listed in the docker_containers fact.
-#   Its name-to-properties hash supplies each container's path under the default /var/lib/docker/containers/ root.
-#   Each sibling gets a guarded exec after Compose that updates path + hosts in place as root on the Docker host.
-#   Missing hosts files are skipped; newly created containers are covered by the next run's fact snapshot.
-#   A failed or empty master lookup prevents the write and fails the exec. Only the master needs Docker exec and awk;
-#   child containers need no shell or tools and may have a read-only root filesystem. The docker class supplies the
-#   host tools. Docker owns the remaining hosts content; Puppet adds no management header or retirement cleanup.
-#   Undef omits that mapping and leaves the application proxy to the deployment; a same-host HTTPS proxy is still
-#   required.
+#   Public Nextcloud hostname. Set the same domain in the AIO interface. When set, Puppet creates the application
+#   proxy and puts hostname:host-gateway first in the host mappings for the mastercontainer and its AIO containers.
+#   The default undef leaves the HTTPS proxy on this host to the deployment. Additional extra_hosts still apply.
 #
 # @param skeleton_directory
 #   Global default skeleton directory written through OCC `config:system:set skeletondirectory`. The default is an
@@ -294,6 +293,7 @@ define docker::nextcloud (
   String[1]                             $default_phone_region               = 'NL',
   String[1]                             $default_quota                      = '10 GB',
   Enum['present', 'absent']             $ensure                             = present,
+  Array[String[1]]                      $extra_hosts                        = [],
   Integer[0]                            $files_max_chunk_size               = 10485760,
   Pattern[/\A[^\r\n]+\z/]               $image_tag                          = 'latest',
   Integer                               $monitoring_detail_limit            = 6000,
@@ -352,6 +352,16 @@ define docker::nextcloud (
           # Get the IP version from the parent docker class, which inherits it from basic_settings::network or kernel.
           $ip_version = $docker::ip_version
 
+          # Put the public Nextcloud hostname first for both the mastercontainer and the containers AIO creates.
+          $default_extra_hosts = $server_name ? {
+            undef   => [],
+            default => ["${server_name}:host-gateway"],
+          }
+          $extra_hosts_correct = unique(concat($default_extra_hosts, $extra_hosts))
+
+          # Both the direct deployment and the reverse proxy use this Compose file.
+          $compose_content = template('docker/nextcloud/nextcloud.yaml')
+
           # Both the Compose listeners and Nginx upstreams receive their ports from this interface.
           $env_content = Sensitive.new(template('docker/nextcloud/nextcloud.env'))
 
@@ -386,7 +396,7 @@ define docker::nextcloud (
               ensure                     => $ensure,
               backlog                    => 0,
               client_max_body_size       => '0', # lint:ignore:140chars Nextcloud handles large file uploads itself; do not cap the request body at the proxy.
-              compose                    => template('docker/nextcloud/nextcloud.yaml'),
+              compose                    => $compose_content,
               compose_stop_action        => $compose_stop_mode,
               content_security_policy    => false, # Nextcloud ships its own CSP; avoid a conflicting proxy-level policy.
               deferred                   => true,
@@ -423,90 +433,10 @@ define docker::nextcloud (
               target                     => $target,
               require                    => Class['docker'],
             }
-
-            # Facts describe running containers before this catalog; AIO siblings created later wait for the next run.
-            $containers = $facts['docker_containers'] ? {
-              undef   => {},
-              default => $facts['docker_containers'],
-            }
-            $aio_child_containers = $containers.filter |String $container, Hash $properties| {
-              $container =~ /^nextcloud-aio-/ and $container != 'nextcloud-aio-mastercontainer'
-            }
-
-            # Each resource reports failures for one AIO sibling; container discovery remains solely in Facter.
-            $aio_child_containers.each |String $container, Hash $properties| {
-              # Read Docker's chosen host-gateway from the master, shared by each command and its read-only guard.
-              $host_shell = stdlib::shell_escape($server_name)
-              $host_address_awk_shell = stdlib::shell_escape('$2 == host { print $1; exit }')
-              $host_address_command = join([
-                'ADDRESS=$(/usr/bin/docker exec nextcloud-aio-mastercontainer',
-                "awk -v host=${host_shell} ${host_address_awk_shell} /etc/hosts) || exit 1",
-              ], ' ')
-
-              # A failed or empty master lookup must never produce an empty mapping.
-              $host_address_check = '[ -n "$ADDRESS" ] || exit 1'
-
-              # Ignore whitespace differences but reject stale entries even when a correct entry also exists.
-              $host_mapping_awk_shell = stdlib::shell_escape(join([
-                '$2 == host { if ($1 == ip) { found=1 } else { stale=1 } }',
-                'END { exit !(found && !stale) }',
-              ], ' '))
-
-              # Docker mounts /etc/hosts separately: buffer the replacement securely, then overwrite the existing inode.
-              $host_mapping_script = @(HOSTS_SCRIPT)
-                # Resolve host tools supplied by the docker class.
-                AWK=$(command -v awk) || exit 1
-                MKTEMP=$(command -v mktemp) || exit 1
-                CAT=$(command -v cat) || exit 1
-                RM=$(command -v rm) || exit 1
-
-                # A replaced container's old path must not be recreated after fact collection.
-                [ -f "$2" ] || exit 0
-
-                # Keep cleanup active on success, write failure and handled signals.
-                HOSTS_TMP=$($MKTEMP) || exit 1
-                trap '$RM -f "$HOSTS_TMP"' 0
-                trap 'exit 1' 1 2 15
-
-                # Docker owns this file; replace only the hostname mapping without adding a management header.
-                $AWK -v host="$1" '$2 != host { print }' "$2" > "$HOSTS_TMP" &&
-                    printf '%s\t%s\n' "$3" "$1" >> "$HOSTS_TMP" &&
-                    [ -f "$2" ] &&
-                    $CAT "$HOSTS_TMP" > "$2"
-                exit $?
-                | HOSTS_SCRIPT
-              $host_mapping_script_shell = stdlib::shell_escape($host_mapping_script)
-
-              # The fact's directory path ends with a slash and identifies this container instance, not its name.
-              $hosts_path = "${properties['path']}hosts"
-              $hosts_path_shell = stdlib::shell_escape($hosts_path)
-              $host_mapping_command = join([
-                $host_address_command,
-                $host_address_check,
-                "/bin/sh -c ${host_mapping_script_shell} puppet-host-mapping ${host_shell} ${hosts_path_shell} \"\$ADDRESS\"",
-              ], "\n")
-              $host_mapping_unless = join([
-                $host_address_command,
-                $host_address_check,
-                "/usr/bin/awk -v ip=\"\$ADDRESS\" -v host=${host_shell} ${host_mapping_awk_shell} ${hosts_path_shell}",
-              ], "\n")
-
-              exec { "${name}_host_mapping_${container}":
-                command  => $host_mapping_command,
-                onlyif   => "test -f ${hosts_path_shell}",
-                provider => shell,
-                unless   => $host_mapping_unless,
-                user     => 'root',
-                require  => [
-                  Class['docker'],
-                  Docker::Compose::Proxy[$name],
-                ],
-              }
-            }
           } else {
             docker::compose { $name:
               ensure                     => $ensure,
-              compose                    => template('docker/nextcloud/nextcloud.yaml'),
+              compose                    => $compose_content,
               stop_action                => $compose_stop_mode,
               env                        => $env_content,
               monitoring_detail_limit    => $monitoring_detail_limit,

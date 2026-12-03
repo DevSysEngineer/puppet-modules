@@ -25,8 +25,13 @@ docker::twenty { 'twenty':
 # Compile the runner with its default container settings.
 docker::gitlab_runner { 'runner': }
 
-# Provide the application used by the integration classes below.
-docker::nextcloud { $nextcloud_name: }
+# Compile the public application proxy with its automatic hostname and an additional auth mapping.
+docker::nextcloud { $nextcloud_name:
+  extra_hosts         => ["auth.${example_label}.test:host-gateway"],
+  server_name         => "cloud.${example_label}.test",
+  ssl_certificate     => '/etc/ssl/certs/cloud.pem',
+  ssl_certificate_key => '/etc/ssl/private/cloud.key',
+}
 
 # Enable the OIDC integration for the existing application.
 class { 'docker::nextcloud::user_oidc':

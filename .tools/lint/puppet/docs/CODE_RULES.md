@@ -2348,7 +2348,7 @@ Discovery tijdens catalogustoepassing blijft mogelijk wanneer informatie pas dan
 
 **Onjuist voorbeeld**
 
-Handmatig reviewscenario: Een Docker-fact filtert uitsluitend Nextcloud-containers, wijzigt hun configuratie of laat alle factverzameling falen wanneer Docker ontbreekt. Keur ook een catalogus af die rekent op discovery van een container die pas later in dezelfde run wordt aangemaakt.
+Handmatig reviewscenario: Een generieke Docker-fact filtert uitsluitend containers van één applicatie, wijzigt hun configuratie of laat alle factverzameling falen wanneer Docker ontbreekt. Keur ook een catalogus af die rekent op discovery van een container die pas later in dezelfde run wordt aangemaakt.
 
 **Correct voorbeeld**
 

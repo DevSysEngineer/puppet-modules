@@ -293,6 +293,7 @@ node 'nextcloud.example.org' {
   $server2_s3 = 'server2'
 
   # Publish admin access only for trusted addresses; the certificate must cover both names.
+  # The HTTPS vhost for auth.example.org must already route to the provider on this Docker host.
   # Configure backups separately in the AIO interface.
   # SMTP uses basic_settings::smtp_server above; no mail settings are needed on this resource.
   # Prepare migration before selecting primary storage on an existing installation; these settings do not move files.
@@ -301,6 +302,7 @@ node 'nextcloud.example.org' {
     admin_server_name                  => 'cloud-admin.example.org',
     admin_whitelist_ips                => ['192.0.2.10', '2001:db8::/32'],
     appstore_link_shown                => false,
+    extra_hosts                        => ['auth.example.org:host-gateway'],
     objectstore_default                => $server2_s3,
     objectstore_root                   => $server1_s3,
     server_name                        => 'cloud.example.org',

@@ -490,7 +490,13 @@ AIO vereist vaste container- en volumenamen: er kan maar één installatie per D
 
 De [AIO-proxyopzet](https://github.com/nextcloud/all-in-one/blob/main/reverse-proxy.md#external-using-aio-with-an-external-reverse-proxy-eg-caddy-nginx-cloudflare-proxy) gebruikt lokaal HTTP naar de applicatie. De door Puppet gemaakte proxies vragen [Multipath TCP](#netwerkondersteuning-controleren) aan, tenzij de vooraf gedeclareerde serverbasis dit uitschakelt. Hun socketinstellingen gelden ook voor vhosts op hetzelfde luisteradres en dezelfde poort. Controleer voor de applicatieproxy met `nginx -V` bovendien of de build [`--with-threads`](https://nginx.org/en/docs/http/ngx_http_core_module.html#aio) bevat.
 
-Met `server_name` benaderen de AIO-containers de domeinnaam via het Docker-hostadres. Deze hostmapping vereist de standaard Docker-opslag onder `/var/lib/docker/containers/`. Nieuwe of opnieuw aangemaakte containers krijgen haar bij de volgende Puppet-run; voer die ook na installatie en AIO-updates uit. De [Nextcloud Strings](docker/manifests/nextcloud.pp) beschrijven de voorwaarden en foutafhandeling.
+Met `server_name` bereiken de mastercontainer en de door AIO aangemaakte containers het publieke Nextcloud-domein via `host-gateway`. Voeg bijvoorbeeld `extra_hosts => ['auth.example.org:host-gateway']` toe als ook de HTTPS-proxy voor de authenticatieprovider op deze Docker-host draait. Voor een proxy op een andere host geef je diens bereikbare IP-adres op. De mapping regelt naamresolutie. Zorg zelf voor de HTTPS-vhost, routering en het TLS-certificaat.
+
+Ook zonder `server_name` kun je extra mappings opgeven. Is de lijst dan leeg, dan laat Puppet Compose `extra_hosts` weg en schrijft het `AIO_EXTRA_HOSTS: ""`. Daarmee vervalt ook de automatische domeinmapping van AIO. De [Nextcloud Strings](docker/manifests/nextcloud.pp) beschrijven het invoerformaat en de volgorde.
+
+Controleer vóór uitrol de [AIO-back-up](#aio-back-ups) en de actieve mastercontainer-image. [AIO v15.2.0](https://github.com/nextcloud/all-in-one/releases/tag/v15.2.0) bevat de functie. Controleer in de gebruikte image dat `ConfigurationManager::getExtraHosts()` de variabele leest en dat `DockerActionManager` de lijst gebruikt bij het aanmaken van containers. Stel de uitrol uit als de ondersteuning ontbreekt.
+
+Plan wijzigingen tijdens onderhoud. De bestaande Compose-service ververst een actieve stack via de AIO-stop- en starthooks. Bij een bewust gestopte stack gaan de mappings in bij de geplande start. Controleer met `docker inspect` de nieuwe container-ID’s, `AIO_EXTRA_HOSTS` op de master en `HostConfig.ExtraHosts` op de master en de opnieuw aangemaakte containers. AIO kan daar eigen mappings aan toevoegen. Gebruik de stop- en startknoppen in AIO als een subcontainer nog zijn oude configuratie heeft.
 
 ##### Beheerstoegang en onderhoud
 
@@ -577,7 +583,7 @@ Verwijder een store pas nadat je de data hebt gemigreerd en opslagselecties en g
 
 #### GitLab Runner
 
-Gebruik het [Runner-scenario](examples/docker.pp#L403) op een aparte host of VM voor vertrouwde builds. De manager heeft via de Docker-socket vergaande hosttoegang. Nieuwe automatische registraties geven jobs geen socket of runnerconfiguratie en activeren geen privileged mode. Controleer bij bestaande registraties zelf de executorinstellingen: Puppet beheert de inhoud van `config.toml` niet.
+Gebruik het [Runner-scenario](examples/docker.pp#L405) op een aparte host of VM voor vertrouwde builds. De manager heeft via de Docker-socket vergaande hosttoegang. Nieuwe automatische registraties geven jobs geen socket of runnerconfiguratie en activeren geen privileged mode. Controleer bij bestaande registraties zelf de executorinstellingen: Puppet beheert de inhoud van `config.toml` niet.
 
 Beperk welke projecten de runner mogen gebruiken. De vaste jobpolicy `if-not-present` kan gecachte private images zonder nieuwe registry-autorisatie hergebruiken en houdt veranderlijke tags niet vanzelf actueel.
 
