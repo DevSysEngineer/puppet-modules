@@ -514,11 +514,7 @@ Activeer `allow_local_remote_servers` alleen voor benodigde lokale integraties, 
 
 ##### Bitrate voor Talk beheren
 
-Geef in een bestaande `docker::nextcloud`-declaratie bijvoorbeeld `talk_max_stream_bitrate => 10485760` op voor een maximale camerabitrate van ongeveer 10,5 Mbit/s. Met `talk_max_screen_bitrate` stel je de bitrate voor schermdelen in. Beide parameters gebruiken bit/s. De standaard `undef` laat de betreffende instelling ongemoeid, ook als je een eerder ingestelde waarde weer weglaat. De [Nextcloud Strings](docker/manifests/nextcloud.pp) beschrijven de controles en uitvoeringsvoorwaarden.
-
-Puppet controleert de ingestelde bitrates tijdens iedere run en corrigeert afwijkingen in beide secties van de Talk-configuratie. Bij een wijziging herstart het eenmaal de service `signaling`. Een ontbrekende of gestopte Talk-container wordt overgeslagen. AIO genereert de configuratie bij iedere containerstart opnieuw; deze oplossing herstelt de gewenste waarden pas tijdens de volgende Puppet-run.
-
-De herstart van `signaling` kan actieve gesprekken verstoren. Voer de eerste integratietest daarom buiten actieve gesprekken uit. Controleer daarna ook een ongewijzigde Puppet-run, `--noop` en herstel na een containerstart.
+Met `talk_max_stream_bitrate` stel je de maximale bitrate per mediastream in en met `talk_max_screen_bitrate` die per schermdeling. Beide zijn optioneel. Zo staat `talk_max_stream_bitrate => 10485760` ongeveer 10,5 Mbit/s per mediastream toe. AIO geeft de ingestelde waarden via de mastercontainer door aan Talk. Bij `undef` gebruikt AIO de opgeslagen waarde of de standaard van Talk. [Nextcloud Strings](docker/manifests/nextcloud.pp).
 
 ##### Aanvullende apps en OIDC beheren
 

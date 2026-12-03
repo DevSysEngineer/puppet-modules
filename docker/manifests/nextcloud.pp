@@ -48,15 +48,8 @@
 # with docker::nextcloud::s3 and ensure present for this deployment; matching registrations run before selection.
 # Selecting primary object storage does not migrate existing files; prepare storage migration and backups first.
 #
-# Optional Talk bitrates are checked on every Puppet run in nextcloud-aio-talk, independently of OCC installation.
-# Both [backend-1] and [mcu] in /conf/signaling.conf must exist exactly once, with one numeric entry per managed key
-# in each section. Unexpected configuration or failed reads/writes fail without restarting signaling.
-# Missing or stopped Talk containers are skipped without starting them. Guards only read, including during --noop.
-# One configuration action notifies one refresh-only `dinitctl --system restart signaling`; a failed restart fails
-# the Puppet run. AIO regenerates the configuration on container startup, so overrides return on the next Puppet run.
-# Restarting signaling can disrupt active calls; perform the first integration test outside active calls.
-# The container image supplies sh, awk, sed with -i support, and dinitctl. No additional packages or scripts are
-# installed.
+# The AIO mastercontainer passes each configured bitrate limit to Talk. Talk generates its signaling configuration
+# with these limits at startup.
 #
 # Optional Talk recording settings manage spreed app configuration through the guarded OCC path, without restarting
 # containers. AIO owns the Talk app; configure a working recording server and suitable task-processing providers
@@ -267,14 +260,14 @@
 #   Applies only with ensure present after Nextcloud installation, without restarting containers.
 #
 # @param talk_max_screen_bitrate
-#   Optional maximum screen-sharing bitrate in bit/s, as a positive integer. Defaults to undef: leave both stored
-#   maxscreenbitrate values untouched, including when a previously managed value is omitted. Only ensure present
-#   enables management; both bitrates share one update and one signaling restart when configuration changes.
+#   Maximum bitrate per screen-sharing stream in bits per second. A positive integer sets TALK_MAX_SCREEN_BITRATE
+#   on the mastercontainer. Undef omits the variable, so AIO uses its saved value or the Talk default on first use.
+#   An explicitly empty environment value resets the AIO override to the Talk default.
 #
 # @param talk_max_stream_bitrate
-#   Optional maximum camera bitrate in bit/s, as a positive integer; 10485760 is approximately 10.5 Mbit/s.
-#   Defaults to undef: leave both stored maxstreambitrate values untouched, including when a previously managed
-#   value is omitted. Only ensure present enables management. With both bitrates undef, no bitrate actions are declared.
+#   Maximum bitrate per published media stream in bits per second. A positive integer sets TALK_MAX_STREAM_BITRATE
+#   on the mastercontainer. Undef omits the variable, so AIO uses its saved value or the Talk default on first use.
+#   An explicitly empty environment value resets the AIO override to the Talk default.
 #
 # @param target
 #   `basic_settings::systemd` target suffix that should bind to the generated Compose service. The default is
@@ -452,101 +445,6 @@ define docker::nextcloud (
               stop_pre_commands          => $stop_pre_commands,
               target                     => $target,
               require                    => Class['docker'],
-            }
-          }
-
-          # Check Talk on each run, even when AIO has regenerated its configuration since the previous run.
-          if ($talk_max_stream_bitrate != undef or $talk_max_screen_bitrate != undef) {
-            # Empty arguments leave the corresponding key unmanaged, without resetting a previous override.
-            $talk_stream_value = $talk_max_stream_bitrate ? {
-              undef   => '',
-              default => String($talk_max_stream_bitrate),
-            }
-            $talk_screen_value = $talk_max_screen_bitrate ? {
-              undef   => '',
-              default => String($talk_max_screen_bitrate),
-            }
-
-            # Share validation between the read-only guard and mutation; emit only numeric sed edits, never configuration.
-            $talk_bitrate_inspect = @(TALK_INSPECT)
-              AWK=$(command -v awk) || exit 1
-              EDITS=$($AWK -v stream="$1" -v screen="$2" '
-                  BEGIN { wanted["maxstreambitrate"] = stream; wanted["maxscreenbitrate"] = screen }
-                  /^[ \t]*\[/ {
-                      if ($0 !~ /^[ \t]*\[[^][]+\][ \t]*([#;].*)?$/) bad = 1
-                      section = $0
-                      sub(/^[ \t]*\[[ \t]*/, "", section)
-                      sub(/[ \t]*\].*$/, "", section)
-                      sections[section]++
-                      next
-                  }
-                  section == "backend-1" || section == "mcu" {
-                      line = $0
-                      sub(/^[ \t]*/, "", line)
-                      key = line
-                      sub(/[^a-zA-Z0-9_].*$/, "", key)
-                      if (!(key in wanted) || wanted[key] == "") next
-                      seen[section, key]++
-                      if (line !~ ("^" key "[ \t]*=[ \t]*[0-9]+[ \t]*([#;].*)?$")) bad = 1
-                      sub(/^[^=]*=[ \t]*/, "", line)
-                      sub(/[ \t]*([#;].*)?$/, "", line)
-                      if ("x" line != "x" wanted[key]) edits = edits NR "s/[0-9][0-9]*/" wanted[key] "/;\n"
-                  }
-                  END {
-                      if (sections["backend-1"] != 1 || sections["mcu"] != 1) bad = 1
-                      for (key in wanted)
-                          if (wanted[key] != "" && (seen["backend-1", key] != 1 || seen["mcu", key] != 1)) bad = 1
-                      if (bad) exit 1
-                      printf "%s", edits
-                  }
-              ' < /conf/signaling.conf) || exit 1
-              | TALK_INSPECT
-
-            # Use the same exec titles in refresh and ordering relationships.
-            $aio_talk = 'nextcloud-aio-talk'
-            $puppet_talk_bitrate = 'puppet-talk-bitrate'
-            $signaling = 'signaling'
-            $talk_signaling_restart = 'talk_signaling_restart'
-
-            # sed -i stages the replacement; validation must succeed before any write, preserving AIO-owned content and mode.
-            $talk_bitrate_write = join([
-              $talk_bitrate_inspect,
-              'SED=$(command -v sed) || exit 1',
-              "[ -z \"\$EDITS\" ] || \$SED -i -e \"\$EDITS\" /conf/${signaling}.conf",
-            ], "\n")
-            $talk_bitrate_unless = join([$talk_bitrate_inspect, '[ -z "$EDITS" ]'], "\n")
-
-            # A trivial container guard skips unavailable Talk containers without hiding configuration read/write failures.
-            docker::compose::exec { "${name}_talk_bitrates":
-              command        => [
-                '/bin/sh',
-                '-c',
-                $talk_bitrate_write,
-                $puppet_talk_bitrate,
-                $talk_stream_value,
-                $talk_screen_value,
-              ],
-              compose_name   => $name,
-              container_name => $aio_talk,
-              onlyif         => ['/bin/true'],
-              unless         => [
-                '/bin/sh',
-                '-c',
-                $talk_bitrate_unless,
-                $puppet_talk_bitrate,
-                $talk_stream_value,
-                $talk_screen_value,
-              ],
-              notify         => Docker::Compose::Exec["${name}_${talk_signaling_restart}"],
-            }
-
-            # Coalesce both bitrate changes into one Dinit service restart and propagate its exit status unchanged.
-            docker::compose::exec { "${name}_${talk_signaling_restart}":
-              command        => ['dinitctl', '--system', 'restart', $signaling],
-              compose_name   => $name,
-              container_name => $aio_talk,
-              onlyif         => ['/bin/true'],
-              refreshonly    => true,
             }
           }
 
