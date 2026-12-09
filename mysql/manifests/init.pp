@@ -19,11 +19,24 @@
 # @param automysqlbackup_backupdir
 #   Directory where automysqlbackup stores backup output. The default is `/var/lib/automysqlbackup`.
 #
+# @param automysqlbackup_s3_access_key_id
+#   S3 access key identifier supplied through protected Hiera. Both S3 credentials must be nonempty single lines
+#   when S3 is enabled. Rotate the key pair together to retain access to the same server prefix.
+#
+# @param automysqlbackup_s3_secret_access_key
+#   Secret part of the server-specific S3 key. Puppet writes the pair only to the private rclone profile.
+#
 # @param automysqlbackup_settings
-#   Hash of settings merged over the module's automysqlbackup defaults.
-#   The template uses only `mysql_dump_compression`, `mysql_dump_single_transaction`, and `mysql_dump_skip_lock_tables`.
-#   Encryption uses `automysqlbackup_password` when it is non-empty; `encrypt` and `encrypt_password` entries have no
-#   effect.
+#   mysql_dump_compression, mysql_dump_single_transaction and mysql_dump_skip_lock_tables configure the export.
+#   The separate backup passphrase controls encryption.
+#   local_retention_mode selects days or latest per database and period. rotation_daily/weekly/monthly/yearly set
+#   positive local days. do_weekly (1–7), do_monthly (1–31) and do_yearly (MM-DD) schedule additional archives;
+#   0 disables the respective period. dryrun previews without publishing. s3_enabled enables delivery with rclone.
+#   Supply s3_endpoint (HTTPS), s3_bucket and optionally s3_region or s3_server_name (defaults to the system name).
+#   s3_force_path_style selects path addressing. s3_credentials_file selects an absolute private INI file.
+#   s3_checksum must be md5. s3_retry_count counts extra attempts. s3_rotation_daily/weekly/monthly/yearly set
+#   independent positive remote days. s3_migrate_plaintext explicitly permits uploading older unencrypted archives
+#   when encryption is active. Failed or pending archives retain their predecessors.
 #
 # @param nice_level
 #   Positive nice value converted to a negative service priority in the MySQL systemd drop-in. The default is 12.
@@ -62,14 +75,16 @@
 # @api public
 class mysql (
   Sensitive[String]                                      $automysqlbackup_password,
-  String                                                 $automysqlbackup_backupdir = '/var/lib/automysqlbackup',
-  Hash                                                   $automysqlbackup_settings  = {},
-  Integer                                                $nice_level                = 12,
-  String                                                 $package_name              = 'mysql',
-  Float                                                  $package_version           = 8.0,
-  Optional[Enum['auth_socket', 'caching_sha2_password']] $root_authentication       = undef,
-  Optional[Sensitive[String]]                            $root_password             = undef,
-  Hash                                                   $settings                  = {},
+  String                                                 $automysqlbackup_backupdir            = '/var/lib/automysqlbackup',
+  Optional[Sensitive[String]]                            $automysqlbackup_s3_access_key_id     = undef,
+  Optional[Sensitive[String]]                            $automysqlbackup_s3_secret_access_key = undef,
+  Hash                                                   $automysqlbackup_settings             = {},
+  Integer                                                $nice_level                           = 12,
+  String                                                 $package_name                         = 'mysql',
+  Float                                                  $package_version                      = 8.0,
+  Optional[Enum['auth_socket', 'caching_sha2_password']] $root_authentication                  = undef,
+  Optional[Sensitive[String]]                            $root_password                        = undef,
+  Hash                                                   $settings                             = {},
 ) {
   # Both explicit socket authentication and password management own the administrative configuration.
   $root_managed = $root_authentication != undef or $root_password != undef
@@ -122,8 +137,36 @@ class mysql (
     'thread_stack'                  => '2M',
   }
 
+  # Both profiles share the private directory name and the backup client's package title.
+  $automysqlbackup_name = 'automysqlbackup'
+  $rclone_package = 'rclone'
+  $profile_dir = "/etc/${automysqlbackup_name}"
+
   # Set automysqlbackup default values
   $automysqlbackup_values = {
+    'do_monthly'                    => '01',
+    'do_weekly'                     => 6,
+    'do_yearly'                     => 0,
+    'dryrun'                        => false,
+    'local_retention_mode'          => 'days',
+    'rotation_daily'                => 7,
+    'rotation_monthly'              => 186,
+    'rotation_weekly'               => 28,
+    'rotation_yearly'               => 1095,
+    's3_bucket'                     => '',
+    's3_checksum'                   => 'md5',
+    's3_credentials_file'           => "${profile_dir}/${rclone_package}.conf",
+    's3_enabled'                    => false,
+    's3_endpoint'                   => '',
+    's3_force_path_style'           => true,
+    's3_migrate_plaintext'          => false,
+    's3_region'                     => '',
+    's3_retry_count'                => 3,
+    's3_rotation_daily'             => 30,
+    's3_rotation_monthly'           => 365,
+    's3_rotation_weekly'            => 90,
+    's3_rotation_yearly'            => 2555,
+    's3_server_name'                => '',
     'encrypt'                       => 'no',
     'encrypt_password'              => '',
     'mysql_dump_compression'        => $bzip2_package,
@@ -133,6 +176,10 @@ class mysql (
 
   # Merge backup defaults with user settings.
   $automysqlbackup_default = stdlib::merge($automysqlbackup_values, $automysqlbackup_settings)
+
+  # Only the explicit S3 switch activates the private client profile.
+  $s3_enabled = $automysqlbackup_default['s3_enabled'] in [true, 'yes']
+  $s3_profile = $automysqlbackup_default['s3_credentials_file']
 
   # Basic variable
   $script_path = "/usr/local/lib/puppet/${database_engine}-grant.sh"
@@ -168,14 +215,19 @@ class mysql (
     },
   }
 
-  # Unknown modern series must not reach legacy account SQL or grant rendering.
-  if ($version_profile != undef) {
+  # Check the server series and any active S3 profile before declaring dependent resources.
+  $s3_profile_valid = !$s3_enabled or [
+    $automysqlbackup_s3_access_key_id,
+    $automysqlbackup_s3_secret_access_key,
+  ].all |$credential| {
+    $credential != undef and $credential.unwrap !~ /\A\z|\A\s|\s\z|[[:cntrl:]]/
+  }
+  if ($version_profile != undef and $s3_profile_valid) {
     # Share modern account and grant behavior with every dependent resource and template.
     $modern_accounts = $version_profile in [$modern_version_profile, $profile_without_native_auth]
 
     # Share the names used by related resources and their dependencies.
     $auth_socket = 'auth_socket'
-    $automysqlbackup_name = 'automysqlbackup'
     $coreutils_package = 'coreutils'
     $dash_package = 'dash'
     $grep_package = 'grep'
@@ -190,6 +242,8 @@ class mysql (
       $grep_package,
       $mawk_package,
       $client_package,
+      'findutils',
+      'jq',
       'openssl',
       'sed',
     ]
@@ -449,6 +503,53 @@ class mysql (
       ],
     }
 
+    # Keep the optional S3 client and its credentials ready before the main backup configuration is published.
+    if ($s3_enabled) {
+      # rclone reads this profile independently of HOME in the hardened service.
+      stdlib::ensure_packages([$rclone_package], {
+        'ensure'          => 'installed',
+        'install_options' => ['--no-install-recommends', '--no-install-suggests'],
+      })
+
+      # The module owns its private default directory. Profiles using another directory provide it themselves.
+      if ($s3_profile =~ /^\/etc\/automysqlbackup\/[^\/]+$/) {
+        file { $profile_dir:
+          ensure => directory,
+          owner  => 'root',
+          group  => 'root',
+          mode   => '0700',
+        }
+      }
+
+      # Keep the rendered key pair out of filebucketing and Puppet diffs.
+      file { $s3_profile:
+        ensure    => file,
+        content   => Sensitive.new(template('mysql/rclone.conf')),
+        backup    => false,
+        show_diff => false,
+        owner     => 'root',
+        group     => 'root',
+        mode      => '0600',
+        require   => Package[$rclone_package],
+      }
+      $s3_require = [
+        File[$s3_profile],
+      ]
+    } else {
+      # Retire only a profile carrying this module's identifier. Other files at a custom path belong to their owner.
+      $profile_shell = stdlib::shell_escape($s3_profile)
+      exec { "retire-${automysqlbackup_name}-${rclone_package}-profile":
+        command => "/usr/bin/rm -- ${profile_shell}",
+        onlyif  => [
+          "/usr/bin/test -f ${profile_shell}",
+          "/usr/bin/test ! -L ${profile_shell}",
+          "/usr/bin/head -n 2 -- ${profile_shell} | /usr/bin/grep -Fxq '# AutoMySQLBackup S3 profile'",
+        ],
+        require => Package[$coreutils_package, $grep_package],
+      }
+      $s3_require = []
+    }
+
     # Set config file
     file { "/etc/default/${automysqlbackup_name}.conf":
       ensure    => file,
@@ -458,6 +559,7 @@ class mysql (
       owner     => 'root',
       group     => 'root',
       mode      => '0600', # Only root
+      require   => $s3_require,
     }
 
     # Create automysqlbackup script
@@ -610,6 +712,11 @@ class mysql (
       }
     }
   } else {
-    fail("mysql::package_version or enabled repository selects unsupported MySQL series ${version}; choose 8.0, 8.4 or 9.7")
+    # Report the unsupported server series first when both checks fail.
+    $configuration_error = $version_profile ? {
+      undef   => "mysql::package_version or enabled repository selects unsupported MySQL series ${version}; choose 8.0, 8.4 or 9.7",
+      default => 'Both protected S3 credentials are required. Use nonempty single-line values without surrounding whitespace.',
+    }
+    fail($configuration_error)
   }
 }

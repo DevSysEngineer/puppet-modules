@@ -18,6 +18,39 @@
 #
 shopt -s extglob
 
+# Errors in the private inventory stop the writer before it can rotate anything.
+archive_error() {
+    printf 'AutoMySQLBackup: %s\n' "$1" >&2
+    return 1
+}
+
+archive_fatal() {
+    archive_error "$1"
+    exit 1
+}
+
+find_archive_commands() {
+    JQ=$(command -v jq 2>/dev/null) || archive_fatal 'jq is required for archive metadata'
+    DATE=$(command -v date 2>/dev/null) || archive_fatal 'date is required'
+    STAT=$(command -v stat 2>/dev/null) || archive_fatal 'stat is required'
+    REALPATH=$(command -v realpath 2>/dev/null) || archive_fatal 'realpath is required'
+    SYNC=$(command -v sync 2>/dev/null) || archive_fatal 'sync is required'
+    MD5SUM=$(command -v md5sum 2>/dev/null) || archive_fatal 'md5sum is required'
+    SHA256SUM=$(command -v sha256sum 2>/dev/null) || archive_fatal 'sha256sum is required'
+    OPENSSL=$(command -v openssl 2>/dev/null) || archive_fatal 'openssl is required for archive IDs'
+    MKTEMP=$(command -v mktemp 2>/dev/null) || archive_fatal 'mktemp is required'
+    SED=$(command -v sed 2>/dev/null) || archive_fatal 'sed is required'
+    TR=$(command -v tr 2>/dev/null) || archive_fatal 'tr is required'
+    CAT=$(command -v cat 2>/dev/null) || archive_fatal 'cat is required'
+    DD=$(command -v dd 2>/dev/null) || archive_fatal 'dd is required'
+    MKDIR=$(command -v mkdir 2>/dev/null) || archive_fatal 'mkdir is required'
+    MV=$(command -v mv 2>/dev/null) || archive_fatal 'mv is required'
+    LN=$(command -v ln 2>/dev/null) || archive_fatal 'ln is required'
+    RM=$(command -v rm 2>/dev/null) || archive_fatal 'rm is required'
+    FIND=$(command -v find 2>/dev/null) || archive_fatal 'find is required'
+    DF=$(command -v df 2>/dev/null) || archive_fatal 'df is required'
+}
+
 # BEGIN _flags
 let "filename_flag_encrypted=0x01"
 let "filename_flag_gz=0x02"
@@ -27,29 +60,16 @@ let "filename_flag_diff=0x08"
 
 # BEGIN _errors_notifications
 let "E=0x00" # no errors
-let "N=0x00" # no notifications
 
 let "E_dbdump_failed=0x01"
 let "E_backup_local_failed=0x02"
-let "E_mkdir_basedir_failed=0x04"
-let "E_mkdir_subdirs_failed=0x08"
-let "E_perm_basedir=0x10"
 let "E_enc_cleartext_delfailed=0x20"
 let "E_enc_failed=0x40"
 let "E_db_empty=0x80"
-let "E_create_pipe_failed=0x100"
 let "E_missing_deps=0x200"
-let "E_no_basedir=0x400"
-let "E_config_backupdir_not_writable=0x800"
 let "E_dump_status_failed=0x1000"
 let "E_dump_fullschema_failed=0x2000"
 
-let "N_config_file_missing=0x01"
-let "N_arg_conffile_parsed=0x02"
-let "N_arg_conffile_unreadable=0x04"
-let "N_too_many_args=0x08"
-let "N_latest_cleanup_failed=0x10"
-let "N_backup_local_nofiles=0x20"
 # END _errors_notifications
 
 # BEGIN _functions
@@ -66,6 +86,24 @@ load_default_config() {
     CONFIG_rotation_daily=6
     CONFIG_rotation_weekly=35
     CONFIG_rotation_monthly=150
+    CONFIG_rotation_yearly=1095
+    CONFIG_do_yearly=0
+    CONFIG_dryrun=0
+    CONFIG_local_retention_mode=days
+    CONFIG_s3_enabled=no
+    CONFIG_s3_endpoint=''
+    CONFIG_s3_bucket=''
+    CONFIG_s3_region=''
+    CONFIG_s3_server_name=''
+    CONFIG_s3_force_path_style=yes
+    CONFIG_s3_credentials_file=/etc/automysqlbackup/rclone.conf
+    CONFIG_s3_checksum=md5
+    CONFIG_s3_retry_count=3
+    CONFIG_s3_rotation_daily=30
+    CONFIG_s3_rotation_weekly=90
+    CONFIG_s3_rotation_monthly=365
+    CONFIG_s3_rotation_yearly=2555
+    CONFIG_s3_migrate_plaintext=no
     CONFIG_mysql_dump_port=3306
     CONFIG_mysql_dump_usessl='no'
     CONFIG_mysql_dump_use_defaults_file=''
@@ -155,6 +193,10 @@ prepare_backup_credentials() {
 # Never remove a caller-supplied defaults file or unrelated files in a shared temporary directory.
 cleanup_backup_credentials() {
     local cleanup_status=0
+    if [[ -n "${ARCHIVE_WORK:-}" ]]; then
+        $RM -rf -- "$ARCHIVE_WORK" || cleanup_status=1
+        ARCHIVE_WORK=''
+    fi
     if [[ -n "${MYSQL_CREDENTIAL_DIR:-}" ]]; then
         $MYSQL_RM -f -- "$MYSQL_CREDENTIAL_DIR/client.cnf" || cleanup_status=1
         $MYSQL_RMDIR -- "$MYSQL_CREDENTIAL_DIR" || cleanup_status=1
@@ -280,20 +322,6 @@ days_of_month() {
     printf '%d' $a
 }
 
-# @info:  Checks if a folder is writable by creating a temporary file in it and removing it afterwards.
-# @args:  folder to test
-# @return:  returns false if creation of temporary file failed or it can't be removed afterwards; else true
-# @deps:  (none)
-chk_folder_writable () {
-    local temp; temp="$(mktemp "$1"/tmp.XXXXXX)"
-    if (( $? == 0 )); then
-        rm "${temp}" || return 1
-        return 0
-    else
-        return 1
-    fi
-}
-
 # @info:  bzip2 compression
 bzip2_compression() {
     var=("$@")
@@ -322,30 +350,1056 @@ gzip_compression() {
     fi
 }
 
-# @info:  Remove date and time information from filename by renaming it.
-# @args:  filename
-# @return:  (none)
-# @deps:  (none)
-remove_datetimeinfo () {
-    mv "$1" "$(echo "$1" | sed -re 's/_[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}h[0-9]{2}m_(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August|September|October|November|December|[0-9]{1,2})//g')"
-}
-export -f remove_datetimeinfo
-
-# @info:  Set time and date variables.
-# @args:  (none)
-# @deps:  days_of_month
+# Read the local calendar once. Decimal conversion also covers August and September.
 set_datetime_vars() {
-    datetimestamp=`date +%Y-%m-%d_%Hh%Mm`   # Datestamp e.g 2002-09-21_18h12m
-    date_stamp=`date +%Y-%m-%d`         # Datestamp e.g 2002-09-21
-    date_day_of_week=`date +%A`         # Day of the week e.g. Monday
-    date_dayno_of_week=`date +%u`       # Day number of the week 1 to 7 where 1 represents Monday
-    date_day_of_month=`date +%e | sed -e 's/^ //'`        # Date of the Month e.g. 27
-    date_month=`date +%B`           # Month e.g January
-    date_weekno=`date +%V | sed -e 's/^0//'`  # Week Number e.g 37
-    year=`date +%Y`
-    month=`date +%m | sed -e 's/^0//'`
-    date_lastday_of_last_month=$(days_of_month $(( $month==1 ? 12 : $month-1 )) $(( $month==1 ? ($year-1):$year )) )
-    date_lastday_of_this_month=$(days_of_month $month $year)
+    local stamp
+    stamp=$(date '+%Y-%m-%d_%Hh%Mm %A %u %d %B %V %Y %m') || return 1
+    read -r datetimestamp date_day_of_week date_dayno_of_week date_day_of_month date_month date_weekno year month <<< "$stamp"
+    date_stamp=${datetimestamp%_*}
+    date_day_of_month=$((10#$date_day_of_month))
+    date_weekno=$((10#$date_weekno))
+    month=$((10#$month))
+    date_lastday_of_this_month=$(days_of_month "$month" "$year")
+    CONFIG_archive_run="$datetimestamp-$$"
+}
+
+validate_archive_settings() {
+    local period setting annual_month annual_day
+    [[ "$CONFIG_dryrun" =~ ^[01]$ && "$CONFIG_local_retention_mode" =~ ^(days|latest)$ ]] || return 1
+    [[ "$CONFIG_do_weekly" =~ ^[0-7]$ && "$CONFIG_do_monthly" =~ ^([0-9]|[0-2][0-9]|3[01])$ ]] || return 1
+    CONFIG_do_monthly=$((10#$CONFIG_do_monthly))
+    if [[ "$CONFIG_do_yearly" != 0 ]]; then
+        [[ "$CONFIG_do_yearly" =~ ^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$ ]] || return 1
+        annual_month=${CONFIG_do_yearly%-*}
+        annual_day=${CONFIG_do_yearly#*-}
+        (( 10#$annual_day <= $(days_of_month "$((10#$annual_month))" 2000) )) || return 1
+    fi
+    for period in daily weekly monthly yearly; do
+        setting="CONFIG_rotation_$period"
+        [[ "${!setting}" =~ ^[1-9][0-9]*$ ]] || return 1
+    done
+    if [[ "$CONFIG_mysql_dump_differential" == yes &&
+          ( "$CONFIG_s3_enabled" != no || "$CONFIG_local_retention_mode" != days || "$CONFIG_do_yearly" != 0 ) ]]; then
+        printf '%s\n' 'Differential chains require local days retention and yearly scheduling disabled.' >&2
+        return 1
+    fi
+    if [[ -z "$CONFIG_s3_server_name" && "$CONFIG_s3_enabled" != no ]]; then
+        CONFIG_s3_server_name=$(hostname -f 2>/dev/null) || CONFIG_s3_server_name=''
+        [[ -n "$CONFIG_s3_server_name" ]] || CONFIG_s3_server_name=$(hostname 2>/dev/null)
+    fi
+}
+
+safe_archive_path() {
+    local path="$1" physical
+    [[ "$path" == /* && "$path" != / && "$path" != *[[:cntrl:]]* && "$path" != *\\* ]] || return 1
+    physical=$($REALPATH -m -- "$path") && [[ "$physical" == "$path" && ! -L "$path" ]]
+}
+
+safe_object_key() {
+    case "/$1/" in
+        *//*|*/../*|*/./*|*\\*|*[[:cntrl:]]*) return 1 ;;
+    esac
+}
+
+# State and receipts use integer nanoseconds on disk. Keep their exact digits across jq versions.
+read_archive_json() (
+    set -o pipefail
+    $SED -E 's/("created_ns"[[:space:]]*:[[:space:]]*)([0-9]+)/\1"\2"/g' | $JQ -cSe -s 'select(length == 1) | .[0] | objects'
+)
+
+write_archive_json() (
+    set -o pipefail
+    $JQ -acSe . | $SED -E 's/("created_ns":)"([0-9]+)"/\1\2/g' | $TR -d '\n'
+)
+
+# Keep the working copy private even during a read-only rehearsal.
+open_inventory() {
+    local owner expected measured
+    ARCHIVE_WORK=$($MKTEMP -d "${TMPDIR:-/tmp}/automysqlbackup-state.XXXXXXXX") || return 1
+    INVENTORY="$ARCHIVE_WORK/inventory"
+    STATE_DIRECTORY="$CONFIG_backup_dir/.state"
+    STATE_FILE="$STATE_DIRECTORY/inventory.json"
+    safe_archive_path "$STATE_FILE" || archive_fatal 'unsafe archive administration path'
+    if [[ -d "$STATE_DIRECTORY" ]]; then
+        [[ -f "$STATE_FILE" && -O "$STATE_DIRECTORY" && -O "$STATE_FILE" &&
+           $($STAT -c %a -- "$STATE_DIRECTORY") == 700 && $($STAT -c %a -- "$STATE_FILE") == 600 ]] ||
+            archive_fatal 'archive administration is missing or is not private'
+        expected=$($JQ -er '.sha256 | strings' "$STATE_FILE") || archive_fatal 'invalid inventory wrapper'
+        [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || archive_fatal 'invalid inventory checksum'
+        (set -o pipefail
+            $SED -En 's/^\{"inventory":(.*),"sha256":"[0-9a-f]{64}"\}$/\1/p' "$STATE_FILE" | $TR -d '\n'
+        ) > "$ARCHIVE_WORK/payload" || return 1
+        measured=$($SHA256SUM < "$ARCHIVE_WORK/payload") || return 1
+        [[ "${measured%% *}" == "$expected" ]] || archive_fatal 'inventory checksum mismatch; restore its private copy'
+        read_archive_json < "$ARCHIVE_WORK/payload" > "$INVENTORY" || archive_fatal 'invalid inventory JSON'
+    elif [[ -e "$STATE_DIRECTORY" ]]; then
+        archive_fatal 'invalid archive administration directory'
+    else
+        owner=$($OPENSSL rand -hex 16) || return 1
+        $JQ -nc --arg owner "$owner" '{version:1,owner:$owner,sequence:0,records:[],targets:{},attempts:{},uncertain:[],last_clock:0}' > "$INVENTORY" || return 1
+    fi
+    ARCHIVE_OWNER=$($JQ -er 'select(.version == 1) | .owner' "$INVENTORY") || return 1
+    [[ "$ARCHIVE_OWNER" =~ ^[a-f0-9]{32}$ ]] || archive_fatal 'invalid archive owner'
+    $JQ -e '(.records|type) == "array" and (.targets|type) == "object" and (.attempts|type) == "object"
+        and (.uncertain|type) == "array" and (.sequence|type) == "number" and (.last_clock|type) == "number"' "$INVENTORY" >/dev/null ||
+        archive_fatal 'invalid inventory fields'
+}
+
+# Each mutation produces a complete JSON document. Only save_inventory publishes it.
+edit_inventory() {
+    $JQ -ce "$@" "$INVENTORY" > "$ARCHIVE_WORK/next" && $MV -- "$ARCHIVE_WORK/next" "$INVENTORY" ||
+        archive_fatal 'cannot update archive administration'
+}
+
+edit_archive_row() {
+    local index="$1" filter="$2"
+    shift 2
+    edit_inventory --argjson index "$index" --arg target "$S3_TARGET" "$@" ".records[\$index] |= ($filter)"
+}
+
+save_inventory() {
+    (( CONFIG_dryrun )) && return 0
+    local checksum temporary
+    if [[ ! -d "$STATE_DIRECTORY" ]]; then
+        $MKDIR -m 700 -- "$STATE_DIRECTORY" && $SYNC -- "$CONFIG_backup_dir" || archive_fatal 'cannot create archive administration'
+    fi
+    write_archive_json < "$INVENTORY" > "$ARCHIVE_WORK/payload" || archive_fatal 'cannot encode archive administration'
+    checksum=$($SHA256SUM < "$ARCHIVE_WORK/payload") || archive_fatal 'cannot checksum archive administration'
+    temporary=$($MKTEMP "$STATE_DIRECTORY/.writing-XXXXXXXX") || archive_fatal 'cannot stage archive administration'
+    if printf '{"inventory":' > "$temporary" && $CAT -- "$ARCHIVE_WORK/payload" >> "$temporary" &&
+        printf ',"sha256":"%s"}' "${checksum%% *}" >> "$temporary" &&
+        $SYNC -- "$temporary" && $MV -T -- "$temporary" "$STATE_FILE" && $SYNC -- "$STATE_DIRECTORY"; then
+        return 0
+    fi
+    $RM -f -- "$temporary"
+    archive_fatal 'cannot persist archive administration'
+}
+
+# Bash compares archive times as signed 64-bit nanoseconds.
+valid_archive_time() {
+    [[ "$1" =~ ^[1-9][0-9]{0,18}$ && ( ${#1} -lt 19 || "$1" < 9223372036854775808 ) ]]
+}
+
+# Read only the fields used for one decision. Paths cannot contain the field separator.
+read_archive_row() {
+    local fields
+    fields=$($JQ -er --argjson i "$1" --arg target "$S3_TARGET" '.records[$i] | [
+        .path,.size,.md5,.created_ns,.sequence,.planned,.legacy,.local,.rotate,.needs_remote,
+        (.series|tojson),.series[0],.series[1],(.remote[$target].status // "pending"),
+        (.remote[$target].key // .path),(.remote[$target].tries // 0),(.run // ""),(.alias // ""),.encryption
+        ] | join("\u001f")' "$INVENTORY") || return 1
+    IFS=$'\037' read -r ROW_PATH ROW_SIZE ROW_MD5 ROW_NS ROW_SEQUENCE ROW_PLANNED ROW_LEGACY ROW_LOCAL ROW_ROTATE ROW_NEEDS_REMOTE \
+        ROW_SERIES ROW_KIND ROW_PERIOD ROW_STATUS ROW_KEY ROW_TRIES ROW_RUN ROW_ALIAS ROW_ENCRYPTION <<< "$fields"
+    # The inventory uses ASCII JSON for series keys, including installations with Unicode database names.
+    if [[ "$ROW_SERIES" == *[![:print:]]* ]]; then
+        ROW_SERIES=$($JQ -ac . <<< "$ROW_SERIES") || return 1
+    fi
+    safe_object_key "$ROW_KEY" && safe_archive_path "$CONFIG_backup_dir/$ROW_PATH" &&
+        valid_archive_time "$ROW_NS" && [[ "$ROW_SIZE" =~ ^[1-9][0-9]*$ &&
+           "$ROW_MD5" =~ ^[0-9a-f]{32}$ && "$ROW_SEQUENCE" =~ ^[1-9][0-9]*$ &&
+           "$ROW_PERIOD" =~ ^(daily|weekly|monthly|yearly)$ ]] || archive_fatal 'invalid registered archive'
+}
+
+archive_digest() {
+    local path="$1" hash
+    safe_archive_path "$path" && [[ -f "$path" ]] || return 1
+    ARCHIVE_SIZE=$($STAT -c %s -- "$path") && hash=$($MD5SUM < "$path") || return 1
+    ARCHIVE_MD5="${hash%% *}"
+    [[ "$ARCHIVE_SIZE" =~ ^[1-9][0-9]*$ && "$ARCHIVE_MD5" =~ ^[0-9a-f]{32}$ ]]
+}
+
+check_local_archive() {
+    archive_digest "$CONFIG_backup_dir/$ROW_PATH" && [[ "$ARCHIVE_SIZE" == "$ROW_SIZE" && "$ARCHIVE_MD5" == "$ROW_MD5" ]] ||
+        archive_error "registered local bytes are missing or changed: $ROW_PATH"
+}
+
+# Match the entire generated basename, including the calendar tag. Database names are literal.
+parse_archive_name() {
+    local rel="$1" folder parent filename prefix ext name='' tag stamp calendar epoch weekday week month year
+    local pattern='^([0-9]{4}-[0-9]{2}-[0-9]{2})_([0-9]{2})h([0-9]{2})m_([A-Za-z0-9]+)(_[0-9a-f]{32})?\.(sql|tar|txt)(\.gz|\.bz2)?(\.enc)?$'
+    safe_object_key "$rel" || return 1
+    folder="${rel%%/*}"
+    parent="${rel%/*}"
+    filename="${rel##*/}"
+    case "$folder" in
+        daily|weekly|monthly|yearly)
+            NAME_PERIOD="$folder"
+            NAME_KIND=combined
+            prefix="${folder}_all-databases"
+            if [[ "$parent" != "$folder" ]]; then
+                name="${parent#*/}"
+                [[ "$name" != */* ]] || return 1
+                NAME_KIND=database
+                prefix="${folder}_${name}"
+            fi
+            ext=sql
+            ;;
+        fullschema|status|backup_local_files)
+            [[ "$parent" == "$folder" ]] || return 1
+            NAME_KIND="$folder"
+            case "$folder" in
+                fullschema)
+                    prefix=fullschema
+                    ext=sql
+                    ;;
+                status)
+                    prefix=status
+                    ext=txt
+                    ;;
+                backup_local_files)
+                    prefix=bcf
+                    ext=tar
+                    ;;
+            esac
+            [[ "$filename" == "${prefix}_"* ]] || return 1
+            NAME_PERIOD="${filename#*_}"
+            NAME_PERIOD="${NAME_PERIOD%%_*}"
+            [[ "$NAME_PERIOD" =~ ^(daily|weekly|monthly|yearly)$ ]] || return 1
+            [[ "$folder" != backup_local_files || "$NAME_PERIOD" == weekly ]] || return 1
+            prefix="${prefix}_${NAME_PERIOD}"
+            ;;
+        *) return 1 ;;
+    esac
+    [[ "$filename" == "${prefix}_"* && "${filename#"${prefix}_"}" =~ $pattern ]] || return 1
+    NAME_DAY="${BASH_REMATCH[1]}"
+    stamp="$NAME_DAY ${BASH_REMATCH[2]}:${BASH_REMATCH[3]}"
+    tag="${BASH_REMATCH[4]}"
+    [[ "${BASH_REMATCH[6]}" == "$ext" ]] || return 1
+    calendar=$($DATE -d "$stamp" '+%s %A %V %B %Y %F_%H:%M' 2>/dev/null) || return 1
+    read -r epoch weekday week month year calendar <<< "$calendar"
+    [[ "$calendar" == "${stamp/ /_}" ]] || return 1
+    case "$NAME_PERIOD" in
+        daily) [[ "$tag" == "$weekday" ]] || return 1 ;;
+        weekly) [[ "$tag" == "$week" || "$tag" == "$((10#$week))" ]] || return 1 ;;
+        monthly) [[ "$tag" == "$month" ]] || return 1 ;;
+        yearly) [[ "$tag" == "$year" ]] || return 1 ;;
+    esac
+    NAME_SECONDS="$epoch"
+    NAME_DATABASE="$name"
+    NAME_STAMP="$stamp"
+}
+
+# Named archives encode local wall time. Compare the offsets on either side of a clock change.
+unambiguous_archive_time() {
+    local offset_before offset_after offset seconds alternate
+    offset_before=$($DATE -d "@$((NAME_SECONDS - 86400))" +%z) &&
+        offset_after=$($DATE -d "@$((NAME_SECONDS + 86400))" +%z) || return 1
+    [[ "$offset_before" != "$offset_after" ]] || return 0
+    for offset in "$offset_before" "$offset_after"; do
+        seconds=$($DATE -d "$NAME_STAMP $offset" +%s) || return 1
+        if [[ "$seconds" != "$NAME_SECONDS" ]]; then
+            alternate=$($DATE -d "@$seconds" '+%F %H:%M') || return 1
+            [[ "$alternate" != "$NAME_STAMP" ]] || return 1
+        fi
+    done
+}
+
+# Keep the known kind, period and exact sorted selection together, including combined dumps.
+archive_series() {
+    local kind="$1" period="$2"
+    shift 2
+    $JQ -nac --arg kind "$kind" --arg period "$period" --args '[$kind,$period,($ARGS.positional|sort)]' -- "$@"
+}
+
+append_archive_row() {
+    local path="$1" series="$2" planned="$3" ns="$4" legacy="$5" state="$6" id compression=none encryption=none needs=false
+    id=$($OPENSSL rand -hex 16) || return 1
+    case "${path%.enc}" in
+        *.gz) compression=gzip ;;
+        *.bz2) compression=bzip2 ;;
+    esac
+    if [[ "$path" == *.enc ]]; then
+        encryption=aes-256-cbc-pbkdf2
+        [[ "$legacy" == true ]] && encryption=historical-unknown
+    fi
+    [[ "$CONFIG_s3_enabled" == no ]] || needs=true
+    edit_inventory --arg id "$id" --arg path "$path" --argjson series "$series" --arg day "$planned" --arg ns "$ns" \
+        --argjson legacy "$legacy" --arg state "$state" --arg compression "$compression" --arg encryption "$encryption" \
+        --argjson size "$ARCHIVE_SIZE" --arg md5 "$ARCHIVE_MD5" --arg run "$CONFIG_archive_run" --argjson needs "$needs" \
+        '.sequence += 1 | .records += [{id:$id,path:$path,series:$series,planned:$day,created_ns:$ns,sequence:.sequence,
+        legacy:$legacy,local:$state,remote:{},rotate:($legacy|not),needs_remote:$needs,compression:$compression,
+        encryption:$encryption,size:$size,md5:$md5,run:$run}]'
+}
+
+# Start with local discovery even when the S3 configuration or service is unavailable.
+configure_archive_target() {
+    local period setting endpoint="${CONFIG_s3_endpoint%/}" server="$CONFIG_s3_server_name" server_label port
+    local url='^https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(:([0-9]{1,5}))?$'
+    S3_TARGET=''
+    [[ "$CONFIG_s3_enabled" != no ]] || return 0
+    [[ "$CONFIG_s3_enabled" == yes && "$endpoint" =~ $url ]] || return 1
+    port="${BASH_REMATCH[3]}"
+    [[ -z "$port" ]] || (( 10#$port > 0 && 10#$port < 65536 )) || return 1
+    [[ "$CONFIG_s3_bucket" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ && "$CONFIG_s3_bucket" != *..* &&
+       "$server" =~ ^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$ && "$CONFIG_s3_checksum" == md5 &&
+       "$CONFIG_s3_force_path_style" =~ ^(yes|no)$ && "$CONFIG_s3_migrate_plaintext" =~ ^(yes|no)$ &&
+       "$CONFIG_s3_retry_count" =~ ^(0|[1-9][0-9]*)$ ]] || return 1
+    server_label=$(printf '%s' "${server%%.*}" | $TR '[:upper:]' '[:lower:]') || return 1
+    case "$server_label" in
+        localhost|localhost6|ip6-localhost) return 1 ;;
+    esac
+    for period in daily weekly monthly yearly; do
+        setting="CONFIG_s3_rotation_$period"
+        [[ "${!setting}" =~ ^[1-9][0-9]*$ ]] || return 1
+    done
+    S3_PREFIX="backup:$CONFIG_s3_bucket/$server/"
+    S3_TARGET=$($JQ -nac --args '$ARGS.positional' -- "$endpoint" "$CONFIG_s3_bucket" "$server")
+}
+
+discover_archives() {
+    local folder top path rel existing series
+    local unknown="$ARCHIVE_WORK/uncertain"
+    : > "$unknown" || return 1
+    for folder in daily weekly monthly yearly fullschema status backup_local_files; do
+        if [[ "$folder" == daily && "$CONFIG_mysql_dump_differential" == yes && "$CONFIG_encrypt" != yes ]]; then
+            continue
+        fi
+        top="$CONFIG_backup_dir/$folder"
+        safe_archive_path "$top" || return 1
+        [[ -e "$top" ]] || continue
+        [[ -d "$top" ]] || return 1
+        $FIND "$top" -mindepth 1 -maxdepth 2 \( -type d -name '*.partial.????????' -prune \) -o -print0 > "$ARCHIVE_WORK/paths" || return 1
+        while IFS= read -r -d '' path; do
+            rel="${path#"$CONFIG_backup_dir/"}"
+            if [[ -d "$path" && ! -L "$path" && "${rel%/*}" == "$folder" && "$folder" =~ ^(daily|weekly|monthly|yearly)$ ]]; then
+                continue
+            fi
+            if [[ -f "$path" && ! -L "$path" ]] && safe_archive_path "$path"; then
+                existing=$($JQ -r --arg rel "$rel" '.records | map(.path) | index($rel) // empty' "$INVENTORY") || return 1
+                if [[ -n "$existing" ]]; then
+                    read_archive_row "$existing" || return 1
+                    if [[ "$ROW_LOCAL" == planned ]]; then
+                        check_local_archive || return 1
+                        edit_archive_row "$existing" '.local = "present"'
+                        edit_inventory --arg series "$ROW_SERIES" 'del(.attempts[$series])'
+                    fi
+                    [[ "$ROW_LOCAL" == gone ]] || continue
+                elif parse_archive_name "$rel" && unambiguous_archive_time && [[ -s "$path" ]]; then
+                    if [[ "$NAME_KIND" == database ]]; then
+                        series=$(archive_series "$NAME_KIND" "$NAME_PERIOD" "$NAME_DATABASE") || return 1
+                    else
+                        series=$(archive_series "$NAME_KIND" "$NAME_PERIOD") || return 1
+                    fi
+                    archive_digest "$path" && append_archive_row "$rel" "$series" "$NAME_DAY" "${NAME_SECONDS}000000000" true present || return 1
+                    continue
+                fi
+            fi
+            $JQ -nc --arg path "$rel" '$path' >> "$unknown" || return 1
+        done < "$ARCHIVE_WORK/paths"
+    done
+    # Planned rows without a publication can be retried. Keep their outstanding series attempts.
+    edit_inventory --slurpfile unknown "$unknown" '.uncertain = $unknown | .records |= map(select(.local != "planned"))'
+    if [[ -n "$S3_TARGET" ]]; then
+        edit_inventory --arg target "$S3_TARGET" '.sequence as $sequence | .targets[$target] = (.targets[$target] // {from_sequence:($sequence + 1),claimed:false})
+            | (.records[] | select(.local != "gone")) |=
+              (.path as $path | .remote[$target] //= {key:$path,status:"pending",tries:0} | .needs_remote = (.remote[$target].status | IN("pending","uploaded")))'
+    elif [[ "$CONFIG_s3_enabled" != no ]]; then
+        edit_inventory '(.records[] | select(.local != "gone")).needs_remote = true'
+    fi
+}
+
+plan_archive() {
+    local rel="$1" planned="$2" kind="$3" period="$4" index
+    shift 4
+    parse_archive_name "$rel" && [[ "$kind" == "$NAME_KIND" && "$period" == "$NAME_PERIOD" && "$planned" == "$NAME_DAY" ]] &&
+        safe_archive_path "$CONFIG_backup_dir/$rel" || {
+            archive_error 'archive name does not match the requested series'
+            return 1
+        }
+    [[ "$kind" != database || ( $# == 1 && "$1" == "$NAME_DATABASE" ) ]] || return 1
+    ARCHIVE_SERIES=$(archive_series "$kind" "$period" "$@") || return 1
+    if [[ "$period" != daily ]]; then
+        index=$($JQ -r --argjson series "$ARCHIVE_SERIES" --arg day "$planned" '.records | to_entries |
+            map(select(.value.series == $series and .value.planned == $day and .value.local == "present")) | first.key // empty' "$INVENTORY") || return 1
+        if [[ -n "$index" ]]; then
+            read_archive_row "$index" && check_local_archive || return 1
+            printf 'Already completed %s %s\n' "$ARCHIVE_SERIES" "$planned"
+            return 10
+        fi
+    fi
+    if (( CONFIG_dryrun )); then
+        [[ "$CONFIG_encrypt" != yes ]] || rel="$rel.enc"
+        printf 'Plan create %s for %s. An occupied name receives a unique suffix.\n' "$rel" "$ARCHIVE_SERIES"
+        [[ -z "$S3_TARGET" ]] || printf 'Plan upload %s to %s and verify its downloaded bytes.\n' "$rel" "$S3_PREFIX"
+    else
+        $MKDIR -p -- "$CONFIG_backup_dir/${rel%/*}" || return 1
+        if [[ "$CONFIG_mysql_dump_differential" != yes || "$CONFIG_encrypt" == yes ||
+              "$period" != daily || ( "$kind" != database && "$kind" != combined ) ]]; then
+            edit_inventory --arg series "$ARCHIVE_SERIES" --arg day "$planned" '.attempts[$series] = $day'
+            save_inventory
+        fi
+    fi
+}
+
+unique_archive_name() {
+    local path="$1" archive_id ext
+    local suffix='(\.(sql|tar|txt)(\.gz|\.bz2)?(\.enc)?)$'
+    [[ "$path" =~ $suffix ]] || return 1
+    ext="${BASH_REMATCH[1]}"
+    archive_id=$($OPENSSL rand -hex 16) || return 1
+    printf '%s_%s%s\n' "${path%"$ext"}" "$archive_id" "$ext"
+}
+
+publish_archive() {
+    local staged="$1" rel="${2#"$CONFIG_backup_dir/"}" created index parent
+    parent="${staged%/*}"
+    safe_archive_path "$staged" && safe_archive_path "$CONFIG_backup_dir/$rel" &&
+        [[ "${parent%/*}" == "$CONFIG_backup_dir/${rel%/*}" && "${parent##*/}" == *.partial.???????? ]] || return 1
+    if [[ -e "$CONFIG_backup_dir/$rel" ]] || $JQ -e --arg rel "$rel" 'any(.records[]; .path == $rel)' "$INVENTORY" >/dev/null; then
+        rel=$(unique_archive_name "$rel") || return 1
+    fi
+    created=$($DATE +%s%N) && archive_digest "$staged" && $SYNC -- "$staged" || return 1
+    [[ "$created" =~ ^[1-9][0-9]{9,18}$ ]] || return 1
+    append_archive_row "$rel" "$ARCHIVE_SERIES" "$date_stamp" "$created" false planned || return 1
+    save_inventory
+    PUBLISHED_ARCHIVE="$CONFIG_backup_dir/$rel"
+    $LN -T -- "$staged" "$PUBLISHED_ARCHIVE" && $SYNC -- "${PUBLISHED_ARCHIVE%/*}" || return 1
+    edit_inventory --arg series "$ARCHIVE_SERIES" '.records[-1].local = "present" | del(.attempts[$series])'
+    save_inventory
+}
+
+# Pass the private profile as a filename; ambient AWS, proxy and rclone settings cannot select a destination.
+prepare_rclone() {
+    local config="$CONFIG_s3_credentials_file" parent="${CONFIG_s3_credentials_file%/*}" style=false line key value seen=' ' section=''
+    [[ -n "$S3_TARGET" ]] || {
+        archive_error 'invalid S3 destination, verification or retention configuration'
+        return 1
+    }
+    safe_archive_path "$config" && [[ -f "$config" && -O "$config" && -O "$parent" &&
+        $($STAT -c %a -- "$config") == 600 && $($STAT -c %a -- "$parent") == 700 ]] ||
+        {
+            archive_error 'S3 requires a private profile directory and a mode 0600 profile'
+            return 1
+        }
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line##+([[:space:]])}"
+        case "$line" in
+            ''|'#'*|';'*) continue ;;
+            '[backup]')
+                [[ -z "$section" ]] || return 1
+                section=backup
+                continue
+                ;;
+            *=*) [[ "$section" == backup ]] || return 1 ;;
+            *) return 1 ;;
+        esac
+        key="${line%%=*}"
+        key="${key%%+([[:space:]])}"
+        value="${line#*=}"
+        value="${value##+([[:space:]])}"
+        value="${value%%+([[:space:]])}"
+        [[ -n "$value" && "$seen" != *" $key "* ]] || return 1
+        case "$key" in
+            type) [[ "$value" == s3 ]] || return 1 ;;
+            provider) [[ "$value" == Other ]] || return 1 ;;
+            env_auth) [[ "$value" == false ]] || return 1 ;;
+            no_check_bucket) [[ "$value" == true ]] || return 1 ;;
+            access_key_id|secret_access_key) ;;
+            *) return 1 ;;
+        esac
+        seen+="$key "
+    done < "$config"
+    for key in type provider env_auth no_check_bucket access_key_id secret_access_key; do
+        [[ "$seen" == *" $key "* ]] || return 1
+    done
+    RCLONE=$(command -v rclone 2>/dev/null) || {
+        archive_error 'rclone is unavailable'
+        return 1
+    }
+    ENV=$(command -v env 2>/dev/null) || return 1
+    MKFIFO=$(command -v mkfifo 2>/dev/null) || return 1
+    TEE=$(command -v tee 2>/dev/null) || return 1
+    WC=$(command -v wc 2>/dev/null) || return 1
+    SLEEP=$(command -v sleep 2>/dev/null) || return 1
+    if [[ "$CONFIG_s3_force_path_style" == yes ]]; then
+        style=true
+    fi
+    S3_OPTIONS=(--config "$config" --s3-endpoint "${CONFIG_s3_endpoint%/}" "--s3-force-path-style=$style"
+        --s3-no-check-bucket --retries 1 --low-level-retries 1 --contimeout 10s --timeout 2m)
+    [[ -z "$CONFIG_s3_region" ]] || S3_OPTIONS+=(--s3-region "$CONFIG_s3_region")
+    [[ -z "${SSL_CERT_FILE:-}" ]] || S3_OPTIONS+=(--ca-cert "$SSL_CERT_FILE")
+    $MKFIFO "$ARCHIVE_WORK/count-stream" || return 1
+}
+
+run_rclone() {
+    local status
+    $ENV -i PATH=/usr/bin:/bin LC_ALL=C $RCLONE "${S3_OPTIONS[@]}" "$@" 2>/dev/null && return 0
+    status=$?
+    printf 'rclone %s failed (exit %d)\n' "$1" "$status" > "$ARCHIVE_WORK/rclone-error"
+    return "$status"
+}
+
+list_remote_archives() {
+    local key
+    run_rclone lsjson -R --files-only --no-modtime --no-mimetype "$S3_PREFIX" > "$ARCHIVE_WORK/listing" || return 1
+    $JQ -ce 'arrays | map(select(.IsDir == false and (.Path | type == "string" and (test("[[:cntrl:]]")|not))
+        and (.Size|type == "number" and . >= 0 and floor == .)) | {key:.Path,value:.Size}) as $items |
+        select(length == ($items|length)) | ($items|from_entries) | select(length == ($items|length))' \
+        "$ARCHIVE_WORK/listing" > "$ARCHIVE_WORK/objects" || {
+            archive_error 'incomplete or ambiguous S3 inventory'
+            return 1
+        }
+    $JQ -r 'keys[]' "$ARCHIVE_WORK/objects" > "$ARCHIVE_WORK/keys" || return 1
+    while IFS= read -r key; do
+        safe_object_key "$key" || {
+            archive_error 'unsafe key in S3 inventory'
+            return 1
+        }
+    done < "$ARCHIVE_WORK/keys"
+}
+
+remote_object_size() {
+    $JQ -er --arg key "$1" '.[$key] // empty' "$ARCHIVE_WORK/objects"
+}
+
+upload_archive_object() {
+    local path="$1" key="$2" size
+    safe_object_key "$key" || return 1
+    run_rclone copyto --immutable "$path" "$S3_PREFIX$key" || return $?
+    size=$($STAT -c %s -- "$path") || return 1
+    $JQ -ce --arg key "$key" --argjson size "$size" '.[$key] = $size' "$ARCHIVE_WORK/objects" > "$ARCHIVE_WORK/listing" &&
+        $MV -- "$ARCHIVE_WORK/listing" "$ARCHIVE_WORK/objects"
+}
+
+# Read private control documents with an independent size bound, including when a listing changes.
+read_remote_control() {
+    local key="$1" size
+    size=$(remote_object_size "$key") || return 1
+    (( size > 0 && size <= 1048576 )) || return 1
+    run_rclone cat --count 1048577 "$S3_PREFIX$key" > "$ARCHIVE_WORK/control" || return $?
+    [[ $($STAT -c %s -- "$ARCHIVE_WORK/control") == "$size" ]] || return 1
+    read_archive_json < "$ARCHIVE_WORK/control" > "$ARCHIVE_WORK/received" || return 20
+}
+
+confirm_remote_control() {
+    local key="$1" expected="$2" received
+    if ! remote_object_size "$key" >/dev/null; then
+        write_archive_json <<< "$expected" > "$ARCHIVE_WORK/upload" || return 1
+        upload_archive_object "$ARCHIVE_WORK/upload" "$key" || return $?
+    fi
+    read_remote_control "$key" || return $?
+    received=$(< "$ARCHIVE_WORK/received")
+    [[ "$received" == "$expected" ]] || return 20
+}
+
+archive_receipt() {
+    $JQ -cSe --argjson i "$1" --arg key "$ROW_KEY" --argjson target "$S3_TARGET" --arg owner "$ARCHIVE_OWNER" '.records[$i] |
+        {id,series,created_ns,sequence,planned,size,md5,compression,encryption,path,object:$key,
+        version:1,owner:$owner,target:$target,verification:"download-size-md5"}' "$INVENTORY"
+}
+
+connect_archive_target() {
+    local recovery="$1" owner_file=.automysqlbackup-owner.json expected claimed
+    prepare_rclone && list_remote_archives || return 1
+    expected=$($JQ -ncS --arg owner "$ARCHIVE_OWNER" --argjson target "$S3_TARGET" '{version:1,owner:$owner,target:$target}') || return 1
+    if remote_object_size "$owner_file" >/dev/null; then
+        confirm_remote_control "$owner_file" "$expected" || {
+            archive_error 'S3 prefix owner does not match'
+            return 1
+        }
+    else
+        claimed=$($JQ -r --arg target "$S3_TARGET" '.targets[$target].claimed' "$INVENTORY") || return 1
+        if [[ "$recovery" == yes || "$claimed" == true ]] || ! $JQ -e 'length == 0' "$ARCHIVE_WORK/objects" >/dev/null; then
+            archive_error 'cannot establish ownership of an existing S3 prefix'
+            return 1
+        fi
+        if (( ! CONFIG_dryrun )); then
+            confirm_remote_control "$owner_file" "$expected" || return 1
+        fi
+    fi
+    edit_inventory --arg target "$S3_TARGET" '.targets[$target].claimed = true'
+}
+
+# Feed the same downloaded stream to both counters. Wait for all four commands before accepting a proof.
+verify_remote_bytes() {
+    local key="$1" expected_size="$2" expected_md5="$3" parent='' size hash counter statuses
+    safe_object_key "$key" || return 1
+    [[ "$key" != */* ]] || parent="${key%/*}/"
+    run_rclone lsjson --files-only --no-mimetype --no-modtime "$S3_PREFIX$parent" > "$ARCHIVE_WORK/parent-list" || return $?
+    $JQ -e --arg name "${key##*/}" --argjson size "$expected_size" \
+        'map(select(.Path == $name and .Name == $name)) | length == 1 and .[0].IsDir == false and .[0].Size == $size' \
+        "$ARCHIVE_WORK/parent-list" >/dev/null || return 20
+    $WC -c < "$ARCHIVE_WORK/count-stream" > "$ARCHIVE_WORK/count" &
+    counter=$!
+    run_rclone cat "$S3_PREFIX$key" | $TEE "$ARCHIVE_WORK/count-stream" | $MD5SUM > "$ARCHIVE_WORK/md5"
+    statuses=("${PIPESTATUS[@]}")
+    wait "$counter" || return 1
+    (( statuses[0] == 0 )) || return "${statuses[0]}"
+    (( statuses[1] == 0 && statuses[2] == 0 )) || return 1
+    read -r size < "$ARCHIVE_WORK/count" && read -r hash _ < "$ARCHIVE_WORK/md5" || return 1
+    [[ "$hash" == "$expected_md5" && "$size" == "$expected_size" ]] || return 20
+}
+
+verify_archive_receipt() {
+    local expected received
+    verify_remote_bytes "$ROW_KEY" "$ROW_SIZE" "$ROW_MD5" || return $?
+    expected=$(archive_receipt "$1") && read_remote_control "$ROW_KEY.verified.json" || return $?
+    received=$(< "$ARCHIVE_WORK/received")
+    [[ "$received" == "$expected" ]] || return 20
+}
+
+transfer_archive() {
+    local index="$1" expected sidecar="$ROW_KEY.verified.json" received status=0 next_key verified
+    if [[ "$ROW_ENCRYPTION" == none && "$CONFIG_encrypt" == yes && "$CONFIG_s3_migrate_plaintext" != yes ]]; then
+        archive_error 'historical plaintext requires explicit migration approval'
+        return 21
+    fi
+    if (( CONFIG_dryrun )); then
+        printf 'Plan upload and verify %s. Rotation awaits confirmation.\n' "$ROW_PATH"
+        return 0
+    fi
+    check_local_archive || return 21
+    expected=$(archive_receipt "$index") || return 1
+    if ! remote_object_size "$ROW_KEY" >/dev/null; then
+        if remote_object_size "$sidecar" >/dev/null; then
+            read_remote_control "$sidecar" || return $?
+            received=$(< "$ARCHIVE_WORK/received")
+            [[ "$received" == "$expected" ]] || status=20
+        fi
+        if (( status == 0 )); then
+            upload_archive_object "$CONFIG_backup_dir/$ROW_PATH" "$ROW_KEY" || return $?
+        fi
+    fi
+    if (( status == 0 )); then
+        edit_archive_row "$index" '.remote[$target].status = "uploaded"'
+        save_inventory
+        verify_remote_bytes "$ROW_KEY" "$ROW_SIZE" "$ROW_MD5" || status=$?
+        if (( status == 0 )); then
+            check_local_archive || return 21
+            confirm_remote_control "$sidecar" "$expected" || status=$?
+        fi
+    fi
+    if (( status == 20 )); then
+        next_key=$(unique_archive_name "$ROW_PATH") || return 1
+        edit_archive_row "$index" '.remote[$target] += {key:$key,status:"pending"}' --arg key "$next_key"
+        save_inventory
+        archive_error "S3 bytes or receipt conflict; reserved a new key for $ROW_PATH"
+        return 20
+    fi
+    (( status == 0 )) || return "$status"
+    verified=$($DATE +%s) || return 1
+    edit_archive_row "$index" '.remote[$target] += {status:"verified",verified:$now,error:null} | .rotate = true | .needs_remote = false' --argjson now "$verified"
+    save_inventory
+    (( VERIFIED_COUNT += 1 ))
+    if [[ "$ROW_LEGACY" == true || "$ROW_RUN" != "$CONFIG_archive_run" ]] || (( ROW_TRIES > 1 )); then
+        (( CAUGHT_UP_COUNT += 1 ))
+    fi
+    printf 'Verified %s (%s bytes)\n' "$ROW_PATH" "$ROW_SIZE"
+}
+
+sync_archive_row() {
+    local index="$1" attempt status size lost=0 delay=1
+    case "$ROW_STATUS" in
+        deleting|expired) return 0 ;;
+        verified)
+            size=$(remote_object_size "$ROW_KEY")
+            if [[ "$size" == "$ROW_SIZE" ]] && remote_object_size "$ROW_KEY.verified.json" >/dev/null; then
+                return 0
+            fi
+            archive_error "previously verified object or receipt is missing or changed: $ROW_PATH"
+            lost=1
+            edit_archive_row "$index" '.remote[$target].status = "pending" | .needs_remote = true'
+            save_inventory
+            ;;
+    esac
+    for ((attempt=0; ; attempt++)); do
+        if (( attempt )); then
+            $SLEEP "$delay" || return 1
+            (( delay >= 8 )) || delay=$((delay * 2))
+            list_remote_archives || return 1
+        fi
+        if (( ! CONFIG_dryrun )); then
+            (( ROW_TRIES += 1 ))
+            edit_archive_row "$index" '.remote[$target] += {key:$key,status:"pending",tries:$tries}' --arg key "$ROW_KEY" --argjson tries "$ROW_TRIES"
+            save_inventory
+        fi
+        if transfer_archive "$index"; then
+            return "$lost"
+        else
+            status=$?
+        fi
+        edit_archive_row "$index" '.remote[$target].error = $error' --arg error "transfer failed ($status)"
+        save_inventory
+        case "$status" in
+            2|6|7|20|21) break ;;
+        esac
+        [[ "$attempt" != "$CONFIG_s3_retry_count" ]] || break
+    done
+    archive_error "S3 transfer failed for $ROW_PATH (exit $status)"
+}
+
+remove_remote_object() {
+    local key="$1"
+    safe_object_key "$key" && run_rclone deletefile "$S3_PREFIX$key" && list_remote_archives || return 1
+    if remote_object_size "$key" >/dev/null; then
+        archive_error "S3 deletion has not been confirmed: $key"
+        return 1
+    fi
+}
+
+expire_remote_archive() {
+    local index="$1" expected received
+    if [[ "$ROW_STATUS" != deleting ]] || remote_object_size "$ROW_KEY" >/dev/null; then
+        verify_archive_receipt "$index" || return 1
+    fi
+    edit_archive_row "$index" '.remote[$target].status = "deleting"'
+    save_inventory
+    if remote_object_size "$ROW_KEY" >/dev/null; then
+        remove_remote_object "$ROW_KEY" || return 1
+    fi
+    if remote_object_size "$ROW_KEY.verified.json" >/dev/null; then
+        expected=$(archive_receipt "$index") && read_remote_control "$ROW_KEY.verified.json" || return 1
+        received=$(< "$ARCHIVE_WORK/received")
+        [[ "$expected" == "$received" ]] && remove_remote_object "$ROW_KEY.verified.json" || return 1
+    fi
+    edit_archive_row "$index" '.remote[$target].status = "expired"'
+    save_inventory
+    (( REMOTE_EXPIRED_COUNT += 1 ))
+}
+
+# A display link may be replaced or retired only if its inode belongs to this series.
+update_latest_links() {
+    local newest="$1" rows="$2" source="$CONFIG_backup_dir/$ROW_PATH" name="${ROW_PATH##*/}" hash index candidate path
+    local directory="$CONFIG_backup_dir/latest" dest temporary owned=0 base clean link
+    local clean_pattern='_[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}h[0-9]{2}m_[A-Za-z0-9]+(_[0-9a-f]{32})?(\.(sql|tar|txt)(\.gz|\.bz2)?(\.enc)?)$'
+    local old_links=()
+    safe_archive_path "$directory" || return 1
+    if [[ "$CONFIG_mysql_dump_latest_clean_filenames" == yes && "$name" =~ $clean_pattern ]]; then
+        name="${name%"${BASH_REMATCH[0]}"}${BASH_REMATCH[2]}"
+    fi
+    if [[ "$ROW_KIND" == combined ]]; then
+        hash=$(printf '%s' "$ROW_SERIES" | $SHA256SUM) || return 1
+        name="combined-${hash:0:16}-$name"
+    fi
+    dest="$directory/$name"
+    safe_archive_path "$dest" || return 1
+    while read -r index; do
+        read_archive_row "$index" || return 1
+        path="$CONFIG_backup_dir/$ROW_PATH"
+        [[ -f "$path" ]] || continue
+        base="${ROW_PATH##*/}"
+        clean="$base"
+        if [[ "$base" =~ $clean_pattern ]]; then
+            clean="${base%"${BASH_REMATCH[0]}"}${BASH_REMATCH[2]}"
+        fi
+        for candidate in "$base" "$ROW_ALIAS" "$clean" "$name"; do
+            [[ -n "$candidate" && "$candidate" != */* ]] || continue
+            link="$directory/$candidate"
+            if [[ ! -L "$link" && -f "$link" && "$link" -ef "$path" ]]; then
+                if [[ "$link" == "$dest" ]]; then
+                    owned=1
+                else
+                    old_links+=("$link")
+                fi
+            fi
+        done
+    done < "$rows"
+    [[ ! -e "$dest" || "$owned" == 1 ]] || {
+        archive_error "latest link is occupied: $name"
+        return 1
+    }
+    (( CONFIG_dryrun )) && return 0
+    $MKDIR -p -- "$directory" || return 1
+    if [[ ! "$dest" -ef "$source" ]]; then
+        temporary="$directory/.link-$($OPENSSL rand -hex 16)" || return 1
+        $LN -T -- "$source" "$temporary" && $MV -T -- "$temporary" "$dest" || return 1
+    fi
+    for link in "${old_links[@]}"; do
+        $RM -f -- "$link" || return 1
+    done
+    edit_archive_row "$newest" '.alias = $name' --arg name "$name"
+}
+
+# Both the plan and the writer use the same local mtime and original remote creation time.
+archive_retention_due() {
+    local path="$CONFIG_backup_dir/$ROW_PATH" modified local_term="CONFIG_rotation_$ROW_PERIOD"
+    local remote_term="CONFIG_s3_rotation_$ROW_PERIOD" now="$((NOW_NS / 1000000000))"
+    # A term of 19 or more digits exceeds any age in whole days representable by the system clock.
+    local local_days="${!local_term}" remote_days="${!remote_term}"
+    LOCAL_DUE=0
+    REMOTE_DUE=0
+    if [[ "$ROW_LOCAL" != gone ]]; then
+        if [[ "$CONFIG_local_retention_mode" == latest || ( "$ROW_LOCAL" == deleting && ! -e "$path" ) ]]; then
+            LOCAL_DUE=1
+        elif [[ -f "$path" ]]; then
+            modified=$($STAT -c %Y -- "$path") || return 1
+            if (( ${#local_days} < 19 && (now - modified) / 86400 > 10#$local_days )); then
+                LOCAL_DUE=1
+            fi
+        fi
+    fi
+    if [[ -n "$S3_TARGET" && "$ROW_STATUS" != expired ]] &&
+        (( ${#remote_days} < 19 && (NOW_NS - ROW_NS) / 1000000000 / 86400 >= 10#$remote_days )); then
+        REMOTE_DUE=1
+    fi
+    return 0
+}
+
+rotate_archive_series() {
+    local rows="$1" newest="$2" group="$3" index latest_path directory cutoff changed=0 blocked=0 latest_checked=0
+    local path
+    local previous_legacy='' period
+    read_archive_row "$newest" || return 1
+    latest_path="$ROW_PATH"
+    period="$ROW_PERIOD"
+    directory="${ROW_PATH%/*}"
+    if [[ "$CONFIG_mysql_dump_differential" == yes && "$period" == daily && ( "$ROW_KIND" == database || "$ROW_KIND" == combined ) ]]; then
+        return 0
+    fi
+    while read -r index; do
+        read_archive_row "$index" || return 1
+        if [[ "$ROW_LOCAL" == present && ! -f "$CONFIG_backup_dir/$ROW_PATH" ]]; then
+            archive_error "registered local archive is absent: $ROW_PATH"
+            return 1
+        fi
+        if [[ "$ROW_LEGACY" == true ]]; then
+            [[ "$ROW_NS" != "$previous_legacy" ]] || {
+                archive_error 'historical creation order is ambiguous'
+                return 1
+            }
+            previous_legacy="$ROW_NS"
+        fi
+        (( ROW_NS <= NOW_NS )) || {
+            archive_error 'archive time is in the future'
+            return 1
+        }
+        [[ "$ROW_ROTATE" != true && "$ROW_LOCAL" != deleting && "$ROW_STATUS" != deleting ]] || changed=1
+        if [[ "$CONFIG_s3_enabled" != no ]]; then
+            [[ "$ROW_STATUS" =~ ^(verified|expired|deleting)$ ]] || blocked=1
+        elif [[ "$ROW_NEEDS_REMOTE" == true ]]; then
+            blocked=1
+        fi
+    done < "$rows"
+    (( changed && ! blocked )) || return 0
+    read_archive_row "$newest" || return 1
+    [[ "$ROW_LEGACY" != true ]] || return 0
+    if $JQ -e --arg series "$group" --arg dir "$directory" \
+        '.attempts[$series] != null or any(.uncertain[]; . as $p | $p == $dir or ($dir|startswith($p + "/")) or (split("/")|.[:-1]|join("/")) == $dir)' \
+        "$INVENTORY" >/dev/null; then
+        return 0
+    fi
+    if [[ "$CONFIG_s3_enabled" != no ]]; then
+        [[ "$S3_CONNECTED" == yes && "$ROW_STATUS" == verified ]] || return 0
+        cutoff=$($JQ -er --arg target "$S3_TARGET" '.targets[$target].from_sequence' "$INVENTORY") || return 1
+        (( ROW_SEQUENCE >= cutoff )) || return 0
+    fi
+    [[ "$ROW_LOCAL" == present ]] && check_local_archive || return 1
+    if [[ "$CONFIG_mysql_dump_latest" == yes ]]; then
+        if [[ "$S3_CONNECTED" == yes ]]; then
+            verify_archive_receipt "$newest" || return 1
+            latest_checked=1
+        fi
+        update_latest_links "$newest" "$rows" || return 1
+    fi
+    while read -r index; do
+        [[ "$index" != "$newest" ]] || continue
+        read_archive_row "$index" || return 1
+        path="$CONFIG_backup_dir/$ROW_PATH"
+        archive_retention_due || return 1
+        if [[ "$S3_CONNECTED" == yes && "$ROW_STATUS" == deleting && "$REMOTE_DUE" == 0 ]]; then
+            archive_error 'interrupted S3 deletion held under the current term'
+            return 1
+        fi
+        if [[ "$S3_CONNECTED" == yes ]] && (( (LOCAL_DUE || REMOTE_DUE) && ! latest_checked )); then
+            read_archive_row "$newest" && verify_archive_receipt "$newest" && read_archive_row "$index" || return 1
+            latest_checked=1
+        fi
+        if (( LOCAL_DUE )) && [[ "$S3_CONNECTED" != yes || "$ROW_STATUS" != deleting ]]; then
+            if [[ "$S3_CONNECTED" == yes && "$ROW_STATUS" == verified ]]; then
+                verify_archive_receipt "$index" || return 1
+            fi
+            if [[ -e "$path" ]]; then
+                check_local_archive || return 1
+            fi
+            printf '%s local %s after %s\n' "$ROTATION_VERB" "$ROW_PATH" "$latest_path"
+            if (( ! CONFIG_dryrun )); then
+                edit_archive_row "$index" '.local = "deleting"'
+                save_inventory
+                $RM -f -- "$path" && $SYNC -- "${path%/*}" || return 1
+                edit_archive_row "$index" '.local = "gone"'
+                save_inventory
+                (( LOCAL_EXPIRED_COUNT += 1 ))
+            fi
+        fi
+        if (( REMOTE_DUE )); then
+            printf '%s remote %s after %s\n' "$ROTATION_VERB" "$ROW_KEY" "$latest_path"
+            (( CONFIG_dryrun )) || expire_remote_archive "$index" || return 1
+        fi
+    done < "$rows"
+    edit_inventory --argjson group "$group" '(.records[] | select(.series == $group)).rotate = false'
+    save_inventory
+}
+
+# Restore only receipts bound to the saved owner, exact prefix, archive name and actual bytes.
+recover_inventory() {
+    local owner="$1" sidecar path key planned size md5 ns sequence id fields local_state count=0
+    [[ "$owner" =~ ^[a-f0-9]{32}$ && ! -e "$STATE_DIRECTORY" && -n "$S3_TARGET" ]] ||
+        {
+            archive_error 'recovery requires the saved owner, a valid target and an empty administration'
+            return 1
+        }
+    discover_archives || return 1
+    ARCHIVE_OWNER="$owner"
+    edit_inventory --arg owner "$owner" '.owner = $owner'
+    connect_archive_target yes || return 1
+    $JQ -r 'keys[] | select(endswith(".verified.json"))' "$ARCHIVE_WORK/objects" > "$ARCHIVE_WORK/receipts" || return 1
+    : > "$ARCHIVE_WORK/restored" || return 1
+    while IFS= read -r sidecar; do
+        read_remote_control "$sidecar" || return 1
+        fields=$($JQ -er --arg owner "$owner" --argjson target "$S3_TARGET" 'select(.version == 1 and .owner == $owner
+            and .target == $target and .verification == "download-size-md5" and (.series|type == "array" and length == 3)
+            and (.series[2]|type == "array" and all(.[];type == "string")) and (.size|type == "number")
+            and (.sequence|type == "number") and ([.path,.object] | all(.[]; type == "string" and (test("[[:cntrl:]]")|not)))) |
+            [.path,.object,.planned,.size,.md5,.created_ns,.sequence,.id] | join("\u001f")' "$ARCHIVE_WORK/received") || return 1
+        IFS=$'\037' read -r path key planned size md5 ns sequence id <<< "$fields"
+        valid_archive_time "$ns" && [[ "$id" =~ ^[a-f0-9]{32}$ && "$md5" =~ ^[a-f0-9]{32}$ && "$size" =~ ^[1-9][0-9]*$ &&
+           "$sequence" =~ ^[1-9][0-9]*$ && "$sidecar" == "$key.verified.json" ]] || return 1
+        parse_archive_name "$path" && [[ "$NAME_DAY" == "$planned" ]] || return 1
+        local original_stamp="$NAME_STAMP" original_kind="$NAME_KIND" original_period="$NAME_PERIOD" original_database="$NAME_DATABASE"
+        parse_archive_name "$key" && [[ "$NAME_STAMP" == "$original_stamp" && "$NAME_KIND" == "$original_kind" &&
+            "$NAME_PERIOD" == "$original_period" && "$NAME_DATABASE" == "$original_database" ]] || return 1
+        $JQ -e --arg kind "$NAME_KIND" --arg period "$NAME_PERIOD" --arg db "$NAME_DATABASE" '.series[0] == $kind and .series[1] == $period
+            and (if $kind == "combined" then true elif $kind == "database" then .series[2] == [$db] else .series[2] == [] end)' \
+            "$ARCHIVE_WORK/received" >/dev/null || return 1
+        verify_remote_bytes "$key" "$size" "$md5" && safe_archive_path "$CONFIG_backup_dir/$path" || return 1
+        local_state=gone
+        if [[ -e "$CONFIG_backup_dir/$path" ]]; then
+            archive_digest "$CONFIG_backup_dir/$path" && [[ "$ARCHIVE_SIZE" == "$size" && "$ARCHIVE_MD5" == "$md5" ]] || return 1
+            local_state=present
+        fi
+        $JQ -ce --arg local "$local_state" --arg target "$S3_TARGET" --argjson now "$($DATE +%s)" \
+            '{id,path,series,planned,created_ns,sequence,size,md5,compression,encryption,legacy:false,local:$local,rotate:false,
+            needs_remote:false,remote:{($target):{key:.object,status:"verified",verified:$now,tries:0}}}' \
+            "$ARCHIVE_WORK/received" >> "$ARCHIVE_WORK/restored" || return 1
+        (( count += 1 ))
+    done < "$ARCHIVE_WORK/receipts"
+    $JQ -se 'length == (unique_by(.id)|length) and length == (unique_by(.path)|length)' "$ARCHIVE_WORK/restored" >/dev/null ||
+        {
+            archive_error 'duplicate archive identity in recovered receipts'
+            return 1
+        }
+    edit_inventory --slurpfile restored "$ARCHIVE_WORK/restored" --arg target "$S3_TARGET" \
+        '.records = ((.records + $restored) | INDEX(.path) | [.[]]) | .sequence = ([.sequence,.records[].sequence]|max)
+        | .targets[$target] = {from_sequence:(.sequence + 1),claimed:true}'
+    save_inventory
+    printf 'Recovered %d independently verified receipts. Rotation awaits a new local successor.\n' "$count"
+}
+
+finish_archives() {
+    local index group path latest now last_clock age local_plan remote_plan
+    local protected pending oldest verified free_line free_bytes failures=0
+    S3_CONNECTED=no
+    VERIFIED_COUNT=0
+    CAUGHT_UP_COUNT=0
+    LOCAL_EXPIRED_COUNT=0
+    REMOTE_EXPIRED_COUNT=0
+    ROTATION_VERB=Expire
+    (( ! CONFIG_dryrun )) || ROTATION_VERB='Plan remove'
+    if [[ "$CONFIG_s3_enabled" != no ]]; then
+        if connect_archive_target no; then
+            S3_CONNECTED=yes
+            save_inventory
+        else
+            if [[ -s "$ARCHIVE_WORK/rclone-error" ]]; then
+                $CAT -- "$ARCHIVE_WORK/rclone-error" >&2
+            fi
+            archive_error 'S3 inventory unavailable; local archives are protected'
+            (( failures += 1 ))
+        fi
+    fi
+
+    # Report unclassified paths and failed scheduled dumps before considering their series for rotation.
+    $JQ -r '.uncertain[] | @json' "$INVENTORY" > "$ARCHIVE_WORK/messages" || return 1
+    while IFS= read -r path; do
+        archive_error "unclassified archive entry; related rotation held: $path"
+        (( failures += 1 ))
+    done < "$ARCHIVE_WORK/messages"
+    $JQ -r '.attempts | to_entries[] | "\(.key) local dump still missing for \(.value)"' "$INVENTORY" > "$ARCHIVE_WORK/messages" || return 1
+    while IFS= read -r path; do
+        archive_error "$path"
+        (( failures += 1 ))
+    done < "$ARCHIVE_WORK/messages"
+
+    # Row indices stay fixed until every series has finished. Transfer newest first; expire oldest first.
+    $JQ -ce --arg target "$S3_TARGET" '.records | to_entries |
+        map(select($target == "" or .value.local != "gone" or .value.remote[$target] != null)) |
+        sort_by((.value.created_ns|length),.value.created_ns,.value.sequence)' "$INVENTORY" > "$ARCHIVE_WORK/ordered" || return 1
+    : > "$ARCHIVE_WORK/held" || return 1
+    if [[ "$S3_CONNECTED" == yes ]]; then
+        $JQ -r 'reverse[].key' "$ARCHIVE_WORK/ordered" > "$ARCHIVE_WORK/indices" || return 1
+        while read -r index; do
+            read_archive_row "$index" || return 1
+            if ! sync_archive_row "$index"; then
+                printf '%s\n' "$ROW_SERIES" >> "$ARCHIVE_WORK/held" || return 1
+                (( failures += 1 ))
+            fi
+        done < "$ARCHIVE_WORK/indices"
+    fi
+    NOW_NS=$($DATE +%s%N) || return 1
+    [[ "$NOW_NS" =~ ^[1-9][0-9]{9,18}$ ]] || return 1
+    now=$((NOW_NS / 1000000000))
+    last_clock=$($JQ -r '(.last_clock * 1000 | floor)' "$INVENTORY") || return 1
+    if (( NOW_NS / 1000000 < last_clock )); then
+        archive_error 'clock moved backwards; rotation held'
+        (( failures += 1 ))
+    fi
+    $JQ -ac 'map(.value.series) | unique[]' "$ARCHIVE_WORK/ordered" > "$ARCHIVE_WORK/groups" || return 1
+    while IFS= read -r group; do
+        $JQ -r --argjson group "$group" '.[] | select(.value.series == $group) | .key' "$ARCHIVE_WORK/ordered" > "$ARCHIVE_WORK/series" || return 1
+        latest=''
+        age=unknown
+        while read -r index; do
+            read_archive_row "$index" || return 1
+            latest="$index"
+            if [[ "$ROW_LOCAL" == present && ( "$CONFIG_s3_enabled" == no || ( -n "$S3_TARGET" && "$ROW_STATUS" == verified ) ) ]]; then
+                age=$(( (NOW_NS - ROW_NS) / 1000000000 ))
+            fi
+        done < "$ARCHIVE_WORK/series"
+        if (( CONFIG_dryrun )); then
+            while read -r index; do
+                read_archive_row "$index" || return 1
+                if [[ "$index" == "$latest" ]]; then
+                    printf 'Plan keep newest recovery point in %s: %s\n' "$group" "$ROW_PATH"
+                    continue
+                fi
+                archive_retention_due || return 1
+                local_plan='keep within term'
+                remote_plan=keep
+                (( ! LOCAL_DUE )) || local_plan='eligible after successor'
+                (( ! REMOTE_DUE )) || remote_plan='eligible after successor'
+                printf 'Plan %s: local=%s, remote=%s; pending copies are protected\n' "$ROW_PATH" "$local_plan" "$remote_plan"
+            done < "$ARCHIVE_WORK/series"
+        fi
+        if (( NOW_NS / 1000000 >= last_clock )) && [[ "${CONFIG_hold_rotation:-no}" != yes ]] &&
+            ! $JQ -se --argjson group "$group" 'index($group) != null' "$ARCHIVE_WORK/held" >/dev/null; then
+            if ! rotate_archive_series "$ARCHIVE_WORK/series" "$latest" "$group"; then
+                archive_error "rotation held for $group"
+                (( failures += 1 ))
+            fi
+        fi
+        printf '%s last_good_age_seconds=%s\n' "$group" "$age"
+    done < "$ARCHIVE_WORK/groups"
+    edit_inventory --arg target "$S3_TARGET" --argjson now "$now" '.last_clock = ([.last_clock,$now]|max) |
+        .records |= map(select(.local != "gone" or any(.remote | to_entries[];
+        .value.status != "expired" and (.value.status != "pending" or .key == $target))))'
+    save_inventory
+    local counts
+    counts=$($JQ -r '[([.records[]|select(.local != "gone")]|length), ([.records[]|select(.needs_remote)]|length),
+        ([.records[]|select(.needs_remote)|.created_ns]|sort_by(length,.)|first // "0"),
+        ([.records[].remote[].verified // 0]|max // 0)] | @tsv' "$INVENTORY") || return 1
+    read -r protected pending oldest verified <<< "$counts"
+    path="$CONFIG_backup_dir"
+    while [[ ! -d "$path" && "$path" != / ]]; do
+        path="${path%/*}"
+        [[ -n "$path" ]] || path=/
+    done
+    free_line=$($DF -B1 --output=avail -- "$path") || return 1
+    read -r free_bytes <<< "${free_line##*$'\n'}"
+    [[ "$free_bytes" =~ ^[0-9]+$ ]] || return 1
+    printf 'verified=%d caught_up=%d local_expired=%d remote_expired=%d protected=%d pending=%d oldest_pending_utc=%d last_verified_utc=%d free_bytes=%d failed=%d\n' \
+        "$VERIFIED_COUNT" "$CAUGHT_UP_COUNT" "$LOCAL_EXPIRED_COUNT" "$REMOTE_EXPIRED_COUNT" "$protected" "$pending" \
+        "$((oldest / 1000000000))" "$verified" "$free_bytes" "$failures"
+    (( failures == 0 && (pending == 0 || CONFIG_dryrun) ))
 }
 
 # Remove only staging and lock directories created by this invocation, including on signals.
@@ -385,7 +1439,7 @@ lock_backup_output() {
     fi
 }
 
-# Write one complete archive before replacing its final name. The command follows the destination argument.
+# Stage one complete archive before recording its immutable final name. The command follows the destination argument.
 # Success appends the published path to backupfiles; failures leave earlier archives intact and return nonzero.
 write_backup_archive() {
     local destination="$1"
@@ -400,12 +1454,17 @@ write_backup_archive() {
     staged="$backup_work_dir/archive"
     if (
         set -o pipefail
-        case "$CONFIG_mysql_dump_compression" in
-            gzip) "$@" | gzip_compression ;;
-            bzip2) "$@" | bzip2_compression ;;
-            *) "$@" ;;
-        esac
-    ) > "$staged"; then
+        "$@" | {
+            $DD bs=1 count=1 of="$backup_work_dir/first-byte" 2>/dev/null &&
+                [[ -s "$backup_work_dir/first-byte" ]] && $CAT -- "$backup_work_dir/first-byte" -
+        } | {
+            case "$CONFIG_mysql_dump_compression" in
+                gzip) gzip_compression ;;
+                bzip2) bzip2_compression ;;
+                *) cat ;;
+            esac
+        }
+    ) > "$staged" && [[ -s "$staged" ]] && $RM -- "$backup_work_dir/first-byte"; then
         :
     else
         printf 'Backup export or compression failed for %s\n' "$destination" >&2
@@ -432,136 +1491,20 @@ write_backup_archive() {
         fi
     fi
 
-    if ! mv -f -- "$staged" "$destination"; then
+    if ! publish_archive "$staged" "$destination"; then
         printf 'Backup publication failed for %s\n' "$destination" >&2
         rm -rf -- "$backup_work_dir"
         backup_work_dir=''
         return 1
     fi
-    rmdir -- "$backup_work_dir" || return 1
+    destination="$PUBLISHED_ARCHIVE"
+    rm -- "$staged" && rmdir -- "$backup_work_dir" || return 1
     backup_work_dir=''
     backupfiles=( "${backupfiles[@]}" "$destination" )
-    if [[ "$CONFIG_mysql_dump_latest" = yes ]]; then
-        cp -al -- "$destination" "${CONFIG_backup_dir}/latest/" || return 1
-    fi
+    printf 'Created %s\n' "$destination"
     return 0
 }
 
-# @info:  When called, sets error and notify strings matching their flags. It then goes through all
-#     collected error and notify messages and displays them.
-# @args:  (none)
-# @return:  true if no errors were set, otherwise false
-# @deps:  log_base2, load_default_config
-error_handler () {
-    errors=(
-        [0x01]='dbdump() failed.'
-        [0x02]='Backup of local files failed. This is not this scripts primary objective. Continuing anyway.'
-        [0x04]="Could not create the backup_dir ${CONFIG_backup_dir}. Please check permissions of the higher directory."
-        [0x08]='At least one of the subdirectories (daily, weekly, monthly, latest) failed to create.'
-        [0x10]="The backup_dir ${CONFIG_backup_dir} is not writable AND/OR executable."
-        [0x20]='Could not remove the cleartext file after encryption. This error did not cause an abort. Remove it manually and check permissions.'
-        [0x40]='Encryption failed; the incomplete archive was not published.'
-        [0x80]='The mysql server is empty, i.e. no databases found. Check if something is wrong. Exiting.'
-        [0x100]='Failed to create the named pipe (fifo) for reading in all databases. Exiting.'
-        [0x200]='Dependency programs are missing. Perhaps they are not in $PATH. Exiting.'
-        [0x400]='No basedir found, i.e. '
-        [0x800]="${CONFIG_backup_dir} is not writable. Exiting."
-        [0x1000]='Running of mysqlstatus failed.'
-        [0x2000]='Running of mysqldump full schema failed.'
-    )
-
-    notify=(
-        [0x01]="${CONFIG_configfile} was not found - no global config file."
-        [0x02]="Parsed config file ${opt_config_file}."
-        [0x04]="Unreadable config file \"${opt_config_file}\""
-        [0x08]='Supplied more than one argument, ignoring ALL arguments - using default and global config file only.'
-        [0x10]='Could not remove the files in the latest directory. Please check this.'
-        [0x20]='No local backup files were set.'
-        [0x40]=''
-        [0x80]=''
-        [0x100]=''
-        [0x200]=''
-        [0x400]=''
-        [0x800]=''
-        [0x1000]=''
-        [0x2000]=''
-    )
-
-    local n
-    local e
-
-    n=$((${#notify[@]}-1))
-    while (( N > 0 )); do
-        e=$((2**n))
-        if (( N&e )); then
-            echo "Note:" ${notify[e]}
-            let "N-=e"
-        fi
-        ((n--))
-    done
-    unset n;
-
-    n=$((${#errors[@]}-1))
-    if (( E > 0 )); then
-        while (( E > 0 )); do
-            e=$((2**n))
-            if (( E&e )); then
-                echo "Error:" ${errors[e]}
-                let "E-=e"
-            fi
-            ((n--))
-        done
-        exit 1
-    else
-        exit 0
-    fi
-}
-
-# @info:  Packs files in array ${#CONFIG_backup_local_files[@]} into tar file with optional compression.
-# @args:  archive file without compression suffix, i.e. ending on .tar
-# @return:  true in case of dry-run, otherwise the return value of tar -cvf
-# @deps:  load_default_config
-backup_local_files () {
-    if ((! ${#CONFIG_backup_local_files[@]})) ; then
-        if (( $CONFIG_dryrun )); then
-            case "${CONFIG_mysql_dump_compression}" in
-                'gzip')
-                    echo "tar -czvf ${1}${suffix} ${CONFIG_backup_local_files[@]}";
-                ;;
-                'bzip2')
-                    echo "tar -cjvf ${1}${suffix} ${CONFIG_backup_local_files[@]}";
-                ;;
-                *)
-                    echo "tar -cvf ${1}${suffix} ${CONFIG_backup_local_files[@]}";
-                ;;
-            esac
-            echo "dry-running: tar -cv ${1} ${CONFIG_backup_local_files[@]}"
-            return 0;
-        else
-            case "${CONFIG_mysql_dump_compression}" in
-                'gzip')
-                    tar -czvf "${1}${suffix}" "${CONFIG_backup_local_files[@]}";
-                    return $?
-                ;;
-                'bzip2')
-                    tar -cjvf "${1}${suffix}" "${CONFIG_backup_local_files[@]}";
-                    return $?
-                ;;
-                *)
-                    tar -cvf "${1}${suffix}" "${CONFIG_backup_local_files[@]}";
-                    return $?
-                ;;
-            esac
-        fi
-    else
-        let "N |= $N_backup_local_nofiles"
-        echo "No local backup files specified."
-    fi
-}
-
-# @info:  Parses the configuration options and sets the variables appropriately.
-# @args:  (none)
-# @deps:  load_default_config
 parse_configuration () {
     # Match account management: ignore ambient credentials without requiring newer client-only options.
     unset MYSQL_PWD
@@ -682,45 +1625,28 @@ fullschema() {
         --host="$CONFIG_mysql_dump_host" "${opt_fullschema[@]}"
 }
 
+# A base may already have the required hardlink from a previous successful differential run.
+link_differential_files() {
+    local file alias
+    for file in "$@"; do
+        alias="$CONFIG_backup_dir/latest/${file##*/}"
+        [[ ! -L "$alias" ]] && { [[ "$alias" -ef "$file" ]] || ln -- "$file" "$alias"; } || return 1
+    done
+}
+
 # @info:  Process a single db.
-# @args:  subfolder, prefix, midfix, extension, rotation, rotation_divisor, rotation_string, 0/1 (db/dbs), db[, db ...]
+# @args:  selected database names; the scheduled series and destination come from run_archive.
 process_dbs() {
-    local subfolder="$1"
-    local prefix="$2"
-    local midfix="$3"
-    local extension="$4"
-    local rotation="$5"
-    local rotation_divisor="$6"
-    local rotation_string="$7"
-    local multipledbs="$8"
-    shift 8
-
-    local name
-    local subsubfolder
-
-    # only activate differential backup for daily backups
-    [[ "x$subfolder" != "xdaily" ]] && activate_differential_backup=0 || activate_differential_backup=1
-
-    if (( $multipledbs )); then
-        # multiple dbs
-        subsubfolder=""
-        name="all-databases"
-    else
-        # single db
+    local subfolder="$archive_period" name=all-databases subsubfolder=''
+    local multipledbs=1
+    if [[ "$archive_kind" = database ]]; then
+        multipledbs=0
+        name="$1"
         subsubfolder="/$1"
-        name="$@"
     fi
-
-    [[ -d "${CONFIG_backup_dir}/${subfolder}${subsubfolder}" ]] || {
-        if (( $CONFIG_dryrun )); then
-            printf 'dry-running: mkdir -p %s/${subfolder}%s\n' "${CONFIG_backup_dir}" "${subsubfolder}"
-        else
-            mkdir -p "${CONFIG_backup_dir}/${subfolder}${subsubfolder}"
-        fi
-    }
-
+    [[ "$subfolder" = daily ]] && activate_differential_backup=1 || activate_differential_backup=0
     manifest_file="${CONFIG_backup_dir}/${subfolder}${subsubfolder}/Manifest"
-    fname="${CONFIG_backup_dir}/${subfolder}${subsubfolder}/${prefix}${name}_${datetimestamp}${midfix}${extension}"
+    fname="${CONFIG_backup_dir}/${archive_relative%.sql*}.sql"
 
     (( $CONFIG_debug )) && echo "DEBUG: process_dbs >> Setting manifest file to: ${manifest_file}" 
 
@@ -800,7 +1726,7 @@ process_dbs() {
                     mysqldump "${mysql_access}" --host="${CONFIG_mysql_dump_host}" "${opt[@]}" "$@" > "$cfname";
                 ;;
             esac
-            add_manifest_entry "$manifest_file" "$cfname" "$pid" "$db" && parse_manifest "$manifest_file" && cp -al "$cfname" "${CONFIG_backup_dir}"/latest/ && echo "Generated master backup $cfname" && return 0 || return 1
+            add_manifest_entry "$manifest_file" "$cfname" "$pid" "$db" && parse_manifest "$manifest_file" && link_differential_files "$cfname" && echo "Generated master backup $cfname" && return 0 || return 1
             # <- create master backup
         else
             cfname="$(mktemp "${fname%.sql}_"XXXXXXXX".diff${suffix}")"
@@ -836,7 +1762,7 @@ process_dbs() {
                     fi
                 ;;
             esac
-            add_manifest_entry "$manifest_file" "$cfname" "$pid" "$db" && parse_manifest "$manifest_file" && cp -al "$cfname" "${manifest_latest_master_entry[0]}" "${CONFIG_backup_dir}"/latest/ && echo "generated $cfname" && return 0 || return 1
+            add_manifest_entry "$manifest_file" "$cfname" "$pid" "$db" && parse_manifest "$manifest_file" && link_differential_files "$cfname" "${manifest_latest_master_entry[0]}" && echo "generated $cfname" && return 0 || return 1
         fi
         # <- generate diff filename
     else
@@ -845,18 +1771,7 @@ process_dbs() {
         ret=$?
     fi
 
-    if (( $ret == 0 )); then
-        echo "Rotating $(( ${rotation}/${rotation_divisor} )) ${rotation_string} backups for ${name}"
-        if (( $CONFIG_dryrun )); then
-            find "${CONFIG_backup_dir}/${subfolder}${subsubfolder}" -mtime +"${rotation}" -type f -exec echo "dry-running: rm" {} \;
-        else
-            find "${CONFIG_backup_dir}/${subfolder}${subsubfolder}" -mtime +"${rotation}" -type f -exec rm {} \;
-        fi
-
-    else
-        let "E |= $E_dbdump_failed"
-        echo "dbdump with parameters \"${CONFIG_db_names[@]}\" \"${cfname}\" failed!"
-    fi
+    return "$ret"
 }
 
 # @info:  Save stdout and stderr
@@ -883,154 +1798,23 @@ removeIO() {
     exec 2>&7 7>&-      # Restore stdout and close file descriptor #7.
 }
 
-# @info:  Checks directories and subdirectories for existence and activates logging to either
-#   $CONFIG_backup_dir or /tmp depending on what exists.
-# @args:  (none)
-# @deps:  load_default_config, activateIO, chk_folder_writable, error_handler
-directory_checks_enable_logging () {
-    ###################################################################################
-    # Check directories and do cleanup work
-
-    checkdirs=( "${CONFIG_backup_dir}"/{daily,weekly,monthly,latest,tmp} )
-    [[ "${CONFIG_backup_local_files[@]}" ]] && { checkdirs=( "${checkdirs[@]}" "${CONFIG_backup_dir}/backup_local_files" ); }
-    [[ "${CONFIG_mysql_dump_full_schema}" = 'yes' ]] && { checkdirs=( "${checkdirs[@]}" "${CONFIG_backup_dir}/fullschema" ); }
-    [[ "${CONFIG_mysql_dump_dbstatus}" = 'yes' ]] && { checkdirs=( "${checkdirs[@]}" "${CONFIG_backup_dir}/status" ); }
-
-    tmp_permcheck=0
-    printf '# Checking for permissions to write to folders:\n'
-
-
-    # "dirname ${CONFIG_backup_dir}" exists?
-    # Y -> ${CONFIG_backup_dir} exists?
-    #      Y -> Dry-run?
-    #           Y -> log to /tmp, proceed to test subdirs
-    #           N -> check writable ${CONFIG_backup_dir}?
-    #                Y -> proceed to test subdirs
-    #                N -> error: can't write to ${CONFIG_backup_dir}. Exit.
-    #      N -> Dry-run?
-    #           N -> proceed without testing subdirs
-    #           Y -> create directory ${CONFIG_backup_dir}?
-    #                Y -> check writable ${CONFIG_backup_dir}?
-    #                     Y -> proceed to test subdirs
-    #                     N -> error: can't write to ${CONFIG_backup_dir}. Exit.
-    #                N -> error: ${CONFIG_backup_dir} is not writable. Exit.
-    # N -> Dry-run?
-    #      Y -> log to /tmp, proceed without testing subdirs
-    #      N -> error: no basedir. Exit.
-
-
-    # -> check base folder
-    printf 'base folder %s ... ' "$(dirname "${CONFIG_backup_dir}")"
-    if [[ -d "$(dirname "${CONFIG_backup_dir}")" ]]; then
-        printf 'exists ... ok.\n'
-        printf 'backup folder %s ... ' "${CONFIG_backup_dir}"
-
-        if [[ -d "${CONFIG_backup_dir}" ]]; then
-            printf 'exists ... writable? ' 
-            if (( $CONFIG_dryrun )); then
-                printf 'dry-running. Skipping. Logging to /tmp\n'
-                log_file="/tmp/${CONFIG_mysql_dump_host}-`date +%N`.log"
-                log_errfile="/tmp/ERRORS_${CONFIG_mysql_dump_host}-`date +%N`.log"
-                activateIO "$log_file" "$log_errfile"
-                tmp_permcheck=1
-            else
-                if chk_folder_writable "${CONFIG_backup_dir}"; then
-                    printf 'yes. Proceeding.\n'
-                    log_file="${CONFIG_backup_dir}/${CONFIG_mysql_dump_host}-`date +%N`.log"
-                    log_errfile="${CONFIG_backup_dir}/ERRORS_${CONFIG_mysql_dump_host}-`date +%N`.log"
-                    activateIO "$log_file" "$log_errfile"
-                    tmp_permcheck=1
-                else
-                    printf 'no. Exiting.\n'
-                    let "E |= $E_config_backupdir_not_writable"
-                    error_handler
-                fi
-            fi
-        else
-            printf 'creating ... '
-            if (( $CONFIG_dryrun )); then
-                printf 'dry-running. Skipping.\n'
-            else
-                if mkdir -p "${CONFIG_backup_dir}" >/dev/null 2>&1; then
-                    printf 'success.\n'
-                    log_file="${CONFIG_backup_dir}/${CONFIG_mysql_dump_host}-`date +%N`.log"
-                    log_errfile="${CONFIG_backup_dir}/ERRORS_${CONFIG_mysql_dump_host}-`date +%N`.log"
-                    activateIO "$log_file" "$log_errfile"
-                    tmp_permcheck=1
-                else
-                    printf 'failed. Exiting.\n'
-                    let "E |= $E_mkdir_basedir_failed"
-                    error_handler
-                fi
-            fi
-        fi
-    else
-        if (( $CONFIG_dryrun )); then
-            printf 'dry-running. Skipping. Logging to /tmp\n'
-            log_file="/tmp/${CONFIG_mysql_dump_host}-`date +%N`.log"
-            log_errfile="/tmp/ERRORS_${CONFIG_mysql_dump_host}-`date +%N`.log"
-            activateIO "$log_file" "$log_errfile"
-        else
-            printf 'does not exist. Exiting.\n'
-            let "E |= $E_no_basedir"
-            error_handler
-        fi
+# Only this writer owns the lock and the private log files. Planning creates neither.
+directory_checks_enable_logging() {
+    safe_archive_path "$CONFIG_backup_dir" || return 1
+    if (( CONFIG_dryrun )); then
+        [[ ! -e "$CONFIG_backup_dir/.automysqlbackup.lock" ]] || return 1
+        return 0
     fi
-    # <- check base folder
-
-    # -> check subdirs
-    if (( $tmp_permcheck ==  1 )); then
-        (( $CONFIG_dryrun )) || [[ -r "${CONFIG_backup_dir}" && -x "${CONFIG_backup_dir}" ]] || { let "E |= $E_perm_basedir"; error_handler; }
-
-        for i in "${checkdirs[@]}"; do
-            printf 'checking directory "%s" ... ' "$i"
-            if [[ -d "$i" ]]; then
-                printf 'exists.\n'
-            else
-                printf 'creating ... '
-                if (( $CONFIG_dryrun )); then
-                    printf 'dry-running. Skipping.\n'
-                else
-                    if mkdir -p "$i" >/dev/null 2>&1; then
-                        printf 'success.\n'
-                    else
-                        printf 'failed. Exiting.\n'
-                        let "E |= $E_mkdir_subdirs_failed"
-                        error_handler
-                    fi
-                fi
-            fi
-        done
-    fi
-    # <- check subdirs
+    mkdir -p -- "$CONFIG_backup_dir" || return 1
+    lock_backup_output || return 1
+    log_file=$(mktemp "$CONFIG_backup_dir/automysqlbackup.XXXXXXXX") || return 1
+    log_errfile=$(mktemp "$CONFIG_backup_dir/ERRORS_automysqlbackup.XXXXXXXX") || return 1
+    activateIO "$log_file" "$log_errfile"
+    for folder in tmp latest; do
+        [[ ! -L "$CONFIG_backup_dir/$folder" ]] && mkdir -p -- "$CONFIG_backup_dir/$folder" || return 1
+    done
 }
 
-# @info:  If CONFIG_mysql_dump_latest is set to 'yes', the directory ${CONFIG_backup_dir}"/latest will
-#     be cleaned.
-# @args:  (none)
-# @deps:  load_default_config
-cleanup_latest ()  {
-    # -> latest cleanup
-    if [[ "${CONFIG_mysql_dump_latest}" = "yes" ]]; then
-        printf 'Cleaning up latest directory ... '
-        if (( $CONFIG_dryrun )); then
-            printf 'dry-running. Skipping.\n'
-        else
-            if rm -f "${CONFIG_backup_dir}"/latest/* >/dev/null 2>&1; then
-                printf 'success.\n'
-            else
-                printf 'failed. Continuing anyway, activating Note-Flag.\n'
-                let "N |= $N_latest_cleanup_failed"
-            fi
-        fi
-    fi
-    # <- latest cleanup
-}
-
-# @info:  Checks for dependencies in form of external programs, that need to be available when running
-#     this program.
-# @args:  (none)
-# @deps:  load_default_config
 check_dependencies () {
     echo
     echo "# Testing for installed programs"
@@ -1076,7 +1860,7 @@ check_dependencies () {
         else
             printf 'not found. Aborting.\n';
             let "E |= $E_missing_deps"
-            error_handler
+            return 1
         fi
     done
     echo
@@ -1084,7 +1868,7 @@ check_dependencies () {
 
 # @info:  Get database list and remove excluded ones.
 # @args:  (none)
-# @deps:  load_default_config, error_handler
+# @deps:  load_default_config
 #
 # alldbnames = array of all databases
 # empty?  ->  error
@@ -1105,7 +1889,7 @@ parse_databases() {
         else
             printf '%s\n' 'Database inventory failed; no backup was started.' >&2
             let "E |= E_db_empty"
-            error_handler
+            return 1
         fi
     fi
     (( ${#CONFIG_db_names[@]} )) || CONFIG_db_names=( "${selected[@]}" )
@@ -1114,10 +1898,10 @@ parse_databases() {
     # Preserve spaces; reject path separators, option-like names and escaped control characters explicitly.
     for name in "${CONFIG_db_names[@]}" "${CONFIG_db_month_names[@]}"; do
         case "$name" in
-            ''|-*|*/*|*\\*|*$'\n'*|*$'\r'*|*$'\t'*)
+            ''|.|..|-*|*/*|*\\*|*$'\n'*|*$'\r'*|*$'\t'*)
                 printf '%s\n' 'Database inventory contains an unsupported name.' >&2
                 let "E |= E_db_empty"
-                error_handler
+                return 1
                 ;;
         esac
     done
@@ -1132,7 +1916,7 @@ parse_databases() {
     if (( ${#CONFIG_db_names[@]} == 0 )); then
         printf '%s\n' 'No databases selected after exclusions; no backup was started.' >&2
         let "E |= E_db_empty"
-        error_handler
+        return 1
     fi
     printf 'done.\n'
 }
@@ -1704,352 +2488,132 @@ load_backup_configuration() {
     fi
 }
 
+# The series includes the combined selection, so changing it cannot retire another recovery point.
+run_archive() {
+    local archive_kind=$1 archive_period=$2 archive_relative=$3 rc
+    shift 3
+    local archive_selection=("$@")
+    if plan_archive "$archive_relative" "$date_stamp" "$archive_kind" "$archive_period" "${archive_selection[@]}"; then
+        :
+    else
+        rc=$?
+        (( rc == 10 )) && return 0
+        return "$rc"
+    fi
+    (( CONFIG_dryrun )) && return 0
+    case "$archive_kind" in
+        database|combined) process_dbs "$@" ;;
+        fullschema) fullschema "$CONFIG_backup_dir/${archive_relative%"$suffix"}" ;;
+        status) dbstatus "$CONFIG_backup_dir/${archive_relative%"$suffix"}" ;;
+        backup_local_files)
+            local file files=()
+            for file in "${CONFIG_backup_local_files[@]}"; do
+                [[ "$file" = /* ]] || file="$PWD/$file"
+                files+=("${file#/}")
+            done
+            write_backup_archive "$CONFIG_backup_dir/$archive_relative" tar -C / -cf - -- "${files[@]}" ;;
+    esac
+}
+
+run_period() {
+    local period=$1 tag=$2 db ending="${datetimestamp}_${2}"
+    local selection=("${CONFIG_db_names[@]}")
+    if [[ "$period" == monthly || "$period" == yearly ]]; then
+        selection=("${CONFIG_db_month_names[@]}")
+    fi
+    if [[ "$CONFIG_mysql_dump_full_schema" == yes ]]; then
+        run_archive fullschema "$period" "fullschema/fullschema_${period}_${ending}.sql${suffix}" || (( E |= E_dump_fullschema_failed ))
+    fi
+    if [[ "$CONFIG_mysql_dump_dbstatus" == yes ]]; then
+        run_archive status "$period" "status/status_${period}_${ending}.txt${suffix}" || (( E |= E_dump_status_failed ))
+    fi
+    if [[ "$period" == weekly ]] && (( ${#CONFIG_backup_local_files[@]} )); then
+        run_archive backup_local_files weekly "backup_local_files/bcf_weekly_${ending}.tar${suffix}" || (( E |= E_backup_local_failed ))
+    fi
+    if [[ "$CONFIG_mysql_dump_use_separate_dirs" == yes ]]; then
+        for db in "${selection[@]}"; do
+            run_archive database "$period" "$period/$db/${period}_${db}_${ending}.sql${suffix}" "$db" || (( E |= E_dbdump_failed ))
+        done
+    elif (( ${#selection[@]} )); then
+        run_archive combined "$period" "$period/${period}_all-databases_${ending}.sql${suffix}" "${selection[@]}" || (( E |= E_dbdump_failed ))
+    fi
+}
+
 # @info:  Backup method
 method_backup () {
-    manifest_entries_corrupted=()
-    manifest_entries_user_action_required=()
-
-
-    # END __FUNCTIONS
-    ##############################################################################################################
-    # BEGIN __STARTUP
-
     load_default_config
-
-    backup_mail_cleanup=1
-    trap 'exit 1' SIGHUP SIGINT SIGQUIT SIGTERM
     umask 077
     load_backup_configuration || exit 1
-
-    (( $CONFIG_dryrun )) && {
-        echo "NOTE: We are dry-running. That means, that the script just shows you what it would do, if it were operating normally."
-        echo "THE PRINTED COMMANDS CAN'T BE COPIED AND EXECUTED IF THERE ARE SPECIAL CHARACTERS, SPACES, ETC. IN THERE THAT WOULD NEED TO BE PROPERLY QUOTED IN ORDER TO WORK. THESE WERE CORRECTLY QUOTED FOR THE OUTPUT COMMAND, BUT CAN'T BE SEEN NOW."
-        echo
-    }
-
     export LC_ALL=C
-    PROGNAME=`basename $0`
-    PATH=${PATH}:/usr/local/bin:/usr/bin:/bin:/usr/local/mysql/bin 
-    version=3.0
-    fields=5 # manifest fields
-
+    PATH=${PATH}:/usr/local/bin:/usr/bin:/bin:/usr/local/mysql/bin
+    find_archive_commands
+    fields=5
+    validate_archive_settings || { printf '%s\n' 'Invalid backup schedule or retention configuration.' >&2; exit 1; }
     validate_backup_passphrase
-    directory_checks_enable_logging
-    if (( ! CONFIG_dryrun )); then
-        lock_backup_output || exit 1
+    set_datetime_vars || exit 1
+    directory_checks_enable_logging || { printf '%s\n' 'Backup directory is unsafe, busy or unavailable.' >&2; exit 1; }
+    (( CONFIG_dryrun )) || backup_mail_cleanup=1
+    open_inventory || archive_fatal 'could not open the archive inventory'
+    configure_archive_target || S3_TARGET=''
+    if [[ -n "${recovery_owner:-}" ]]; then
+        recover_inventory "$recovery_owner" || archive_fatal 'archive recovery failed; administration was not published'
+        exit $?
     fi
-    set_datetime_vars
-    check_dependencies  # check for required programs
-    parse_configuration # parse configuration and set variables appropriately
-
-
-    # END __STARTUP
-    #--------------------------------------------------------------------------------------------------------------------------------------
-    # BEGIN __PREPARE
-
+    discover_archives || archive_fatal 'could not inventory the local archives'
+    save_inventory
+    if (( CONFIG_dryrun )) && [[ -n "$S3_TARGET" ]]; then
+        printf 'Plan S3 destination %s, prefix %s, local retention %s\n' "$CONFIG_s3_endpoint" "$S3_PREFIX" "$CONFIG_local_retention_mode"
+    fi
+    local result=0
+    local periods=(daily weekly monthly yearly)
     backupfiles=()
-    parse_databases
-    cleanup_latest
-
-    # Keep debug output limited to the selected database names.
-    (( $CONFIG_debug )) && { echo "DEBUG: before pre-backup"; ( IFS=,; echo "DEBUG: CONFIG_db_names '${CONFIG_db_names[*]}'" ); ( IFS=,; echo "DEBUG: CONFIG_db_month_names '${CONFIG_db_month_names[*]}'" );}
-
-
-    # END __PREPARE
-    #--------------------------------------------------------------------------------------------------------------------------------------
-    # BEGIN __MAIN
-
-    ### filename formats
-    ##
-    ## example date values:
-    # 14'th of August (08) 2011
-    # week number: 32
-    # Sunday (date_dayno_of_week: 7)
-    ##
-    ## separate db's:
-    # monthly_DBNAME_2011-08-14_18h12m_August.sql(.enc).{gz,bzip2}
-    # weekly_DBNAME_2011-08-14_18h12m_32.sql(.enc).{gz,bzip2}
-    # daily_DBNAME_2011-08-14_18h12m_7.sql(.enc).{gz,bzip2}
-    ## all-databases:
-    # monthly_all-databases_DBNAME_2011-08-14_18h12m_August.sql(.enc).{gz,bzip2}
-    # weekly_all-databases_DBNAME_2011-08-14_18h12m_32.sql(.enc).{gz,bzip2}
-    # daily_all-databases_DBNAME_2011-08-14_18h12m_7.sql(.enc).{gz,bzip2}
-
-    echo "======================================================================"
-    echo "AutoMySQLBackup version ${version}"
-    echo "http://sourceforge.net/projects/automysqlbackup/"
-    echo 
-    echo "Backup of Database Server - ${CONFIG_mysql_dump_host_friendly:-$CONFIG_mysql_dump_host}"
-    ( IFS=,; echo "Databases - ${CONFIG_db_names[*]}" )
-    ( IFS=,; echo "Databases (monthly) - ${CONFIG_db_month_names[*]}" )
-    echo "======================================================================"
-
-    # -> preback commands
-    if [[ "${CONFIG_prebackup}" ]]; then
-        echo "======================================================================"
-        echo "Prebackup command output."
-        echo
-        source ${CONFIG_prebackup}
-        echo
-        echo "======================================================================"
-        echo
+    if check_dependencies && parse_configuration && parse_databases; then
+        if [[ -n "$CONFIG_prebackup" ]] && (( ! CONFIG_dryrun )); then
+            source "$CONFIG_prebackup" || result=1
+        fi
+    else
+        result=1
     fi
-    # <- preback commands
-
-    # -> backup local files
-    if [[ "${CONFIG_backup_local_files[@]}" ]] && [[ ${CONFIG_do_weekly} != 0 && ${date_dayno_of_week} = ${CONFIG_do_weekly} ]] && (shopt -s nullglob dotglob; f=("${CONFIG_backup_dir}/backup_local_files/bcf_weekly_${date_stamp}_"[0-9][0-9]"h"[0-9][0-9]"m_${date_weekno}.tar${suffix}"); ((! ${#f[@]}))); then
-        echo "======================================================================"
-        echo "Backup local files. Doing this weekly on CONFIG_do_weekly."
-        echo
-        backup_local_files "${CONFIG_backup_dir}/backup_local_files/bcf_weekly_${datetimestamp}_${date_weekno}.tar"
-        tmp_flags=$?; var=; 
-        if (( $? == 0 )); then
-            echo "success!"
-            backupfiles=( "${backupfiles[@]}" "${CONFIG_backup_dir}/backup_local_files/bcf_weekly_${datetimestamp}_${date_weekno}.tar" )
-        else
-            let "E |= $E_backup_local_failed"
-            echo "failed!"
-        fi
-        echo
-        echo "======================================================================"
-        echo
+    if (( result )); then
+        periods=()
+        printf '%s\n' 'Local backup preparation failed; pending transfers will be retried and rotation is held.' >&2
+        CONFIG_hold_rotation=yes
     fi
-    # <- backup local files
 
-    # -> dump full schema
-    if [[ "${CONFIG_mysql_dump_full_schema}" = 'yes' ]]; then
-        echo "======================================================================"
-        echo "Dump full schema."
-        echo
+    local period tag yearly_day="${CONFIG_do_yearly#*-}" yearly_month="${CONFIG_do_yearly%-*}"
+    for period in "${periods[@]}"; do
+        case "$period" in
+            daily) tag=$date_day_of_week ;;
+            weekly)
+                (( CONFIG_do_weekly == date_dayno_of_week )) || continue
+                tag=$date_weekno ;;
+            monthly)
+                (( CONFIG_do_monthly && (date_day_of_month == CONFIG_do_monthly ||
+                    (date_day_of_month == date_lastday_of_this_month && CONFIG_do_monthly > date_day_of_month)) )) || continue
+                tag=$date_month ;;
+            yearly)
+                [[ "$CONFIG_do_yearly" != 0 ]] || continue
+                (( month == 10#$yearly_month && (date_day_of_month == 10#$yearly_day ||
+                    (date_day_of_month == date_lastday_of_this_month && 10#$yearly_day > date_day_of_month)) )) || continue
+                tag=$year ;;
+        esac
+        run_period "$period" "$tag"
+    done
 
-        # monthly
-        if (( ${CONFIG_do_monthly} != 0 && (${date_day_of_month} == ${CONFIG_do_monthly} || $date_day_of_month == $date_lastday_of_this_month && $date_lastday_of_this_month < ${CONFIG_do_monthly}) )) && (shopt -s nullglob dotglob; f=("${CONFIG_backup_dir}/fullschema/fullschema_monthly_${date_stamp}_"[0-9][0-9]"h"[0-9][0-9]"m_${date_month}.sql${suffix}"); ((! ${#f[@]}))); then
-            fullschema "${CONFIG_backup_dir}/fullschema/fullschema_monthly_${datetimestamp}_${date_month}.sql"
-            if (( $? == 0 )); then
-                echo "Rotating $(( ${CONFIG_rotation_monthly}/31 )) month backups for fullschema"
-                if (( $CONFIG_dryrun )); then
-                    find "${CONFIG_backup_dir}/fullschema" -mtime +"${CONFIG_rotation_monthly}" -type f -name 'fullschema_monthly*' -exec echo "dry-running: rm" {} \;
-                else
-                    find "${CONFIG_backup_dir}/fullschema" -mtime +"${CONFIG_rotation_monthly}" -type f -name 'fullschema_monthly*' -exec rm {} \;
-                fi
-
-            else
-                let "E |= $E_dump_fullschema_failed"
-            fi
-        fi
-
-        # weekly
-        if [[ ${CONFIG_do_weekly} != 0 && ${date_dayno_of_week} = ${CONFIG_do_weekly} ]] && (shopt -s nullglob dotglob; f=("${CONFIG_backup_dir}/fullschema/fullschema_weekly_${date_stamp}_"[0-9][0-9]"h"[0-9][0-9]"m_${date_weekno}.sql${suffix}"); ((! ${#f[@]}))); then
-            fullschema "${CONFIG_backup_dir}/fullschema/fullschema_weekly_${datetimestamp}_${date_weekno}.sql"
-            if (( $? == 0 )); then
-                echo "Rotating $(( ${CONFIG_rotation_monthly}/31 )) month backups for fullschema"
-                if (( $CONFIG_dryrun )); then
-                    find "${CONFIG_backup_dir}/fullschema" -mtime +"${CONFIG_rotation_weekly}" -type f -name 'fullschema_weekly*' -exec echo "dry-running: rm" {} \;
-                else
-                    find "${CONFIG_backup_dir}/fullschema" -mtime +"${CONFIG_rotation_weekly}" -type f -name 'fullschema_weekly*' -exec rm {} \;
-                fi
-
-            else
-                let "E |= $E_dump_fullschema_failed"
-            fi
-        fi
-
-        # daily
-        fullschema "${CONFIG_backup_dir}/fullschema/fullschema_daily_${datetimestamp}_${date_day_of_week}.sql"
-        if (( $? == 0 )); then
-            echo "Rotating $(( ${CONFIG_rotation_monthly}/31 )) month backups for fullschema"
-            if (( $CONFIG_dryrun )); then
-                find "${CONFIG_backup_dir}/fullschema" -mtime +"${CONFIG_rotation_daily}" -type f -name 'fullschema_daily*' -exec echo "dry-running: rm" {} \;
-            else
-                find "${CONFIG_backup_dir}/fullschema" -mtime +"${CONFIG_rotation_daily}" -type f -name 'fullschema_daily*' -exec rm {} \;
-            fi
-
-        else
-            let "E |= $E_dump_fullschema_failed"
-        fi
-        echo
-        echo "======================================================================"
-        echo
+    # Deliver the final summary to the service journal even when successful mail is suppressed.
+    if [[ "${backup_io_active:-0}" == 1 ]]; then
+        finish_archives > "$ARCHIVE_WORK/report" || result=1
+        $CAT -- "$ARCHIVE_WORK/report"
+        $CAT -- "$ARCHIVE_WORK/report" >&6
+        printf 'created=%d local_dump_errors=%d\n' "${#backupfiles[@]}" "$E" >&6
+    else
+        finish_archives || result=1
     fi
-  # <- dump full schema
-
-    # -> dump status
-    if [[ "${CONFIG_mysql_dump_dbstatus}" = 'yes' ]]; then
-        echo "======================================================================"
-        echo "Dump status."
-        echo
-
-        # monthly
-        if (( ${CONFIG_do_monthly} != 0 && (${date_day_of_month} == ${CONFIG_do_monthly} || $date_day_of_month == $date_lastday_of_this_month && $date_lastday_of_this_month < ${CONFIG_do_monthly}) )) && (shopt -s nullglob dotglob; f=("${CONFIG_backup_dir}/status/status_monthly_${date_stamp}_"[0-9][0-9]"h"[0-9][0-9]"m_${date_month}.txt${suffix}"); ((! ${#f[@]}))); then
-            dbstatus "${CONFIG_backup_dir}/status/status_monthly_${datetimestamp}_${date_month}.txt"
-            if (( $? == 0 )); then
-                echo "Rotating $(( ${CONFIG_rotation_monthly}/31 )) month backups for status"
-                if (( $CONFIG_dryrun )); then
-                    find "${CONFIG_backup_dir}/status" -mtime +"${CONFIG_rotation_monthly}" -type f -name 'status_monthly*' -exec echo "dry-running: rm" {} \;
-                else
-                    find "${CONFIG_backup_dir}/status" -mtime +"${CONFIG_rotation_monthly}" -type f -name 'status_monthly*' -exec rm {} \;
-                fi
-
-            else
-                let "E |= $E_dump_status_failed"
-            fi
-        fi
-
-        # weekly
-        if [[ ${CONFIG_do_weekly} != 0 && ${date_dayno_of_week} = ${CONFIG_do_weekly} ]] && (shopt -s nullglob dotglob; f=("${CONFIG_backup_dir}/status/status_weekly_${date_stamp}_"[0-9][0-9]"h"[0-9][0-9]"m_${date_weekno}.txt${suffix}"); ((! ${#f[@]}))); then
-            dbstatus "${CONFIG_backup_dir}/status/status_weekly_${datetimestamp}_${date_weekno}.txt"
-            if (( $? == 0 )); then
-                echo "Rotating $(( ${CONFIG_rotation_monthly}/31 )) month backups for status"
-                if (( $CONFIG_dryrun )); then
-                    find "${CONFIG_backup_dir}/status" -mtime +"${CONFIG_rotation_weekly}" -type f -name 'status_weekly*' -exec echo "dry-running: rm" {} \;
-                else
-                    find "${CONFIG_backup_dir}/status" -mtime +"${CONFIG_rotation_weekly}" -type f -name 'status_weekly*' -exec rm {} \;
-                fi
-
-            else
-                let "E |= $E_dump_status_failed"
-            fi
-        fi
-
-        # daily
-        dbstatus "${CONFIG_backup_dir}/status/status_daily_${datetimestamp}_${date_day_of_week}.txt"
-        if (( $? == 0 )); then
-            echo "Rotating $(( ${CONFIG_rotation_monthly}/31 )) month backups for status"
-            if (( $CONFIG_dryrun )); then
-                find "${CONFIG_backup_dir}/status" -mtime +"${CONFIG_rotation_daily}" -type f -name 'status_daily*' -exec echo "dry-running: rm" {} \;
-            else
-                find "${CONFIG_backup_dir}/status" -mtime +"${CONFIG_rotation_daily}" -type f -name 'status_daily*' -exec rm {} \;
-            fi
-
-        else
-            let "E |= $E_dump_status_failed"
-        fi
-        echo
-        echo "======================================================================"
-        echo
+    if [[ -n "$CONFIG_postbackup" ]] && (( ! CONFIG_dryrun && ${#periods[@]} )); then
+        source "$CONFIG_postbackup" || result=1
     fi
-    # <- dump status
-
-
-    # -> BACKUP DATABASES
-    echo "Backup Start Time `date`"
-    echo "======================================================================"
-
-    ## <- monthly backup, unique per month
-    if (( ${CONFIG_do_monthly} != 0 && (${date_day_of_month} == ${CONFIG_do_monthly} || $date_day_of_month == $date_lastday_of_this_month && $date_lastday_of_this_month < ${CONFIG_do_monthly}) )); then
-        echo "Monthly Backup ..."
-        echo
-
-        subfolder="monthly"
-        prefix="monthly_"
-        midfix="_${date_month}"
-        extension=".sql"
-        rotation="${CONFIG_rotation_monthly}"
-        rotation_divisor="31"
-        rotation_string="month"
-
-        if [[ "${CONFIG_mysql_dump_use_separate_dirs}" = "yes" ]]; then
-            for db in "${CONFIG_db_month_names[@]}"; do
-                echo "Monthly Backup of Database ( ${db} )"
-                (shopt -s nullglob dotglob; f=("${CONFIG_backup_dir}/${subfolder}/${db}/${prefix}${db}_${date_stamp}_"[0-9][0-9]"h"[0-9][0-9]"m${midfix}${extension}${suffix}"); ((${#f[@]}))) && continue
-                process_dbs "$subfolder" "$prefix" "$midfix" "$extension" "$rotation" "$rotation_divisor" "$rotation_string" 0 "$db"
-                echo ----------------------------------------------------------------------
-            done
-        else
-            echo "Monthly backup of databases ( ${CONFIG_db_month_names[@]} )."
-            (shopt -s nullglob dotglob; f=("${CONFIG_backup_dir}/${subfolder}/${prefix}all-databases_${date_stamp}_"[0-9][0-9]"h"[0-9][0-9]"m${midfix}${extension}${suffix}"); ((${#f[@]}))) &&
-            process_dbs "$subfolder" "$prefix" "$midfix" "$extension" "$rotation" "$rotation_divisor" "$rotation_string" 1 "${CONFIG_db_month_names[@]}"
-            echo "----------------------------------------------------------------------"
-        fi
-    fi
-    ## <- monthly backup
-
-    ## <- weekly backup, unique per week
-    if (( ${CONFIG_do_weekly} != 0 && ${date_dayno_of_week} == ${CONFIG_do_weekly} )); then
-        echo "Weekly Backup ..."
-        echo
-
-        subfolder="weekly"
-        prefix="weekly_"
-        midfix="_${date_weekno}"
-        extension=".sql"
-        rotation="${CONFIG_rotation_weekly}"
-        rotation_divisor="7"
-        rotation_string="week"
-        if [[ "${CONFIG_mysql_dump_use_separate_dirs}" = "yes" ]]; then
-            for db in "${CONFIG_db_names[@]}"; do
-                echo "Weekly Backup of Database ( ${db} )"
-                (shopt -s nullglob dotglob; f=("${CONFIG_backup_dir}/${subfolder}/${db}/${prefix}${db}_${date_stamp}_"[0-9][0-9]"h"[0-9][0-9]"m${midfix}${extension}${suffix}"); ((${#f[@]}))) && continue
-                process_dbs "$subfolder" "$prefix" "$midfix" "$extension" "$rotation" "$rotation_divisor" "$rotation_string" 0 "$db"
-                echo "----------------------------------------------------------------------"
-            done
-        else
-            echo "Weekly backup of databases ( ${CONFIG_db_names[@]} )."
-            (shopt -s nullglob dotglob; f=("${CONFIG_backup_dir}/${subfolder}/${prefix}all-databases_${date_stamp}_"[0-9][0-9]"h"[0-9][0-9]"m${midfix}${extension}${suffix}"); ((${#f[@]}))) &&
-            process_dbs "$subfolder" "$prefix" "$midfix" "$extension" "$rotation" "$rotation_divisor" "$rotation_string" 1 "${CONFIG_db_names[@]}"
-            echo "----------------------------------------------------------------------"
-        fi
-    fi
-    ## <- weekly backup
-
-    ## -> daily backup, test (( 1 )) is always true, just creates a grouping for Kate, which can be closed ^^
-    if (( 1 )); then
-        echo "Daily Backup ..."
-        echo
-
-        subfolder="daily"
-        prefix="daily_"
-        midfix="_${date_day_of_week}"
-        extension=".sql"
-        rotation="${CONFIG_rotation_daily}"
-        rotation_divisor="1"
-        rotation_string="day"
-
-        if [[ "${CONFIG_mysql_dump_use_separate_dirs}" = "yes" ]]; then
-            for db in "${CONFIG_db_names[@]}"; do
-                echo "Daily Backup of Database ( ${db} )"
-                process_dbs "$subfolder" "$prefix" "$midfix" "$extension" "$rotation" "$rotation_divisor" "$rotation_string" 0 "$db"
-                echo "----------------------------------------------------------------------"
-            done
-        else
-            echo "Daily backup of databases ( ${CONFIG_db_names[@]} )."
-            process_dbs "$subfolder" "$prefix" "$midfix" "$extension" "$rotation" "$rotation_divisor" "$rotation_string" 1 "${CONFIG_db_names[@]}"
-            echo "----------------------------------------------------------------------"
-        fi
-    fi
-    ## <- daily backup
-
-    echo
-    echo "Backup End Time `date`"
-    echo "======================================================================"
-    # <- BACKUP DATABASES
-
-
-    # -> clean latest filenames
-    [[ "${CONFIG_mysql_dump_latest_clean_filenames}" = 'yes' ]] && find "${CONFIG_backup_dir}"/latest/ -type f -exec bash -c 'remove_datetimeinfo "$@"' -- {} \;
-    # <- clean latest filenames
-
-    # -> finished information
-    echo "Total disk space used for backup storage..."
-    echo "Size - Location"
-    echo `du -hsH "${CONFIG_backup_dir}"`
-    echo
-    echo "======================================================================"
-    # <- finished information
-
-    # -> postbackup commands
-    if [[ "${CONFIG_postbackup}" ]];then
-        echo "======================================================================"
-        echo "Postbackup command output."
-        echo
-        source ${CONFIG_postbackup}
-        echo
-        echo "======================================================================"
-    fi
-    # <- postbackup commands
-
-    if (( E != 0 )) || [[ -s "$log_errfile" ]]; then status=1; else status=0; fi
-    exit ${status}
+    (( E == 0 )) && [[ ! -s "$log_errfile" ]] || result=1
+    exit "$result"
 }
 
 # @return variable method_list_manifest_entries_array
@@ -2081,7 +2645,7 @@ method_list_manifest_entries () {
     fields=5 # manifest fields
 
     set_datetime_vars
-    check_dependencies  # check for required programs
+    check_dependencies || exit 1 # check for required programs
     parse_configuration # parse configuration and set variables appropriately
 
     # BEGIN __MAIN
@@ -2265,6 +2829,7 @@ method_diff_to_full() {
 
 # BEGIN __main
 
+ARCHIVE_WORK=''
 trap finish_backup EXIT
 trap 'exit 1' SIGHUP SIGINT SIGQUIT SIGTERM
 
@@ -2275,16 +2840,18 @@ if (( $# == $NO_ARGS )); then   # Script invoked with no command-line args?
     echo "Invoking backup method."; echo; method_backup
 fi
 
-while getopts ":c:blh" Option
+while getopts ":c:R:blh" Option
 do
     case $Option in
         c) echo "Using \"$OPTARG\" as optional config file."; echo; opt_config_file="$OPTARG"; opt_flag_config_file=1;;
         b) echo "MySQL backup method invoked."; echo;  opt_flag_method_backup=1;;
+        R) recovery_owner="$OPTARG"; opt_flag_method_backup=1;;
         l) echo "List manifest entries."; echo; opt_flag_list_manifest_entries=1;;
         h) echo "Usage `basename $0` options -cblh"
             echo -e "-c CONFIG_FILE\tSpecify optional config file."
             echo -e "-b\tUse backup method."
             echo -e "-l\tList manifest entries."
+            echo -e "-R OWNER\tRebuild missing private administration from this known S3 prefix."
             echo -e "-h\tShow this help."
             exit 0;;
         #n | o ) echo "Scenario #2: option -$Option-   [OPTIND=${OPTIND}]";;

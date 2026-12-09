@@ -1,7 +1,17 @@
 class { 'mysql':
-  automysqlbackup_password => Sensitive($facts['compile_test_password']),
-  package_version          => 9.7,
-  root_password            => Sensitive($facts['compile_test_password']),
+  automysqlbackup_s3_access_key_id     => Sensitive($facts['compile_test_password']),
+  automysqlbackup_s3_secret_access_key => Sensitive($facts['compile_test_password']),
+  automysqlbackup_settings             => {
+    's3_enabled'           => true,
+    's3_endpoint'          => 'https://storage.example.test',
+    's3_bucket'            => 'test-backups',
+    's3_server_name'       => 'catalog-db',
+    'local_retention_mode' => 'latest',
+    'do_yearly'            => '02-29',
+  },
+  automysqlbackup_password             => Sensitive($facts['compile_test_password']),
+  package_version                      => 9.7,
+  root_password                        => Sensitive($facts['compile_test_password']),
 }
 
 # Share the names used by related resources and their dependencies.
