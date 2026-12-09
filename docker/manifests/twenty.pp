@@ -123,6 +123,10 @@
 # @param ssl_certificate_trusted
 #   Optional trusted certificate path for public OCSP configuration.
 #
+# @param startup_timeout
+#   Seconds systemd allows for `docker compose up`, including image downloads, extraction and waiting for
+#   service dependencies to become healthy.
+#
 # @param storage_s3_access_key_id
 #   Optional S3 access key ID written as `STORAGE_S3_ACCESS_KEY_ID`.
 #
@@ -170,6 +174,7 @@ define docker::twenty (
   Optional[String]                      $ssl_certificate              = undef,
   Optional[String]                      $ssl_certificate_key          = undef,
   Optional[String]                      $ssl_certificate_trusted      = undef,
+  Integer[1]                            $startup_timeout              = 1200,
   Optional[Sensitive[String]]           $storage_s3_access_key_id     = undef,
   Optional[Pattern[/\A[^\r\n]*\z/]]     $storage_s3_endpoint          = undef,
   Optional[Pattern[/\A[^\r\n]*\z/]]     $storage_s3_name              = undef,
@@ -224,6 +229,9 @@ define docker::twenty (
         default      => 'missing',
       }
 
+      # Allow time for cold image pulls and dependency health checks on either deployment path.
+      $compose_systemd_service = { 'TimeoutStartSec' => String($startup_timeout) }
+
       # Use the proxy wrapper only when a public Nginx vhost is requested.
       if ($server_name_correct != undef) {
         # Twenty generates inline frontend configuration and styles, and renders remote images and local image previews.
@@ -264,6 +272,7 @@ define docker::twenty (
           ssl_certificate_trusted    => $ssl_certificate_trusted,
           ssl_session_cache          => 'shared:SSL:10m',
           ssl_session_timeout        => '10m',
+          systemd_service            => $compose_systemd_service,
           target                     => $target,
           require                    => Class['docker'],
         }
@@ -283,6 +292,7 @@ define docker::twenty (
           monitoring_starting_grace  => $monitoring_starting_grace,
           monitoring_timeout         => $monitoring_timeout,
           pull                       => $compose_pull,
+          systemd_service            => $compose_systemd_service,
           target                     => $target,
           require                    => Class['docker'],
         }

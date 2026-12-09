@@ -381,6 +381,8 @@ Gebruik de standaardconfiguratielocatie en controleer vooraf met `systemctl cat 
 
 Een start of herstart kan nieuwe images ophalen, ook tijdens een serverstart. Compose hergebruikt standaard aanwezige images, behalve bij `latest`. Twenty en GitLab Runner halen bij `image_tag => 'latest'` altijd images op; bij Twenty geldt dat ook voor PostgreSQL en Redis. Houd dus rekening met upgrades en bereikbaarheid van de registry. Kies een andere updatewijze volgens de [Puppet Strings over `pull`](docker/manifests/compose.pp); `never` vereist dat alle images lokaal aanwezig zijn.
 
+Voor Twenty wacht systemd standaard maximaal twintig minuten op `docker compose up`, inclusief het ophalen en uitpakken van images. Duurt een update langer, verhoog dan `startup_timeout` (in seconden) op de bestaande [`docker::twenty`-resource](docker/manifests/twenty.pp).
+
 Geef `.env`-inhoud met geheimen door als `Sensitive(...)` en gebruik voor gedownloade Compose-bestanden HTTPS met een checksum.
 
 Declareer voor `docker::compose::proxy` ook `nginx`; kies alleen HTTP naar de achterliggende applicatie als die geen TLS ondersteunt.
