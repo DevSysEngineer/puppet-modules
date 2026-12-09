@@ -19,6 +19,24 @@ module ProjectTools
         !range || offset < range[0]
       end
 
+      # A complete, single output argument can contain an empty field at its closing quote.
+      # Mask the whole literal, including any earlier text. Unbounded shell words still fail closed.
+      def printed_literal(offset)
+        return unless @text[offset..].match?(/\A['"][ \t]*(?:\r?\n|\z)/)
+
+        opening = output_quote(offset)
+        return unless opening
+
+        ending = ValueBounds.new(@text).finish(opening, balanced: true, shell: true)
+        [opening + 1, offset] if ending == offset + 1
+      end
+
+      def output_quote(offset)
+        start = (@text.rindex("\n", offset - 1) || -1) + 1
+        output = /\A[ \t]*(echo|printf)[ \t]+(?:-[neE]+[ \t]+)*(['"])/.match(@text[start...offset])
+        start + output.begin(2) if output && code?(start + output.begin(1))
+      end
+
       def collect
         while @index < @limit
           first = @index

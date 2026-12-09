@@ -91,7 +91,7 @@ module ProjectTools
         return @document.error('unbounded_sensitive_value') if first >= @region.last
         return if @text[first...@region.last].match?(/\ASensitive\s*(?:\.\s*new\s*)?\(/)
 
-        range = value_bounds(first, word)
+        range = value_bounds(first, word) || @shell_context&.printed_literal(first)
         range ? redact(*range, rule, name: name) : unbounded(rule)
       end
 
