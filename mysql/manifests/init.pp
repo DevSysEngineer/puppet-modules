@@ -19,13 +19,6 @@
 # @param automysqlbackup_backupdir
 #   Directory where automysqlbackup stores backup output. The default is `/var/lib/automysqlbackup`.
 #
-# @param automysqlbackup_s3_access_key_id
-#   S3 access key identifier supplied through protected Hiera. Both S3 credentials must be nonempty single lines
-#   when S3 is enabled. Rotate the key pair together to retain access to the same backup prefix.
-#
-# @param automysqlbackup_s3_secret_access_key
-#   Secret part of the server-specific S3 key. Puppet writes the pair only to the private rclone profile.
-#
 # @param automysqlbackup_settings
 #   mysql_dump_compression, mysql_dump_single_transaction and mysql_dump_skip_lock_tables configure the export.
 #   The separate backup passphrase controls encryption.
@@ -34,7 +27,9 @@
 #   0 disables the respective period. dryrun previews without publishing. s3_enabled enables delivery with rclone.
 #   Supply s3_endpoint (HTTPS), s3_bucket and optionally s3_region or s3_server_name (defaults to the system name).
 #   Archives and their verification records are stored under `<s3_server_name>/automysqlbackup/` in the bucket.
-#   s3_force_path_style selects path addressing. s3_credentials_file selects an absolute private INI file.
+#   s3_access_key_id and s3_secret_access_key are Sensitive strings for the private profile at s3_credentials_file.
+#   s3_provider selects Other (default, path style) or AWS (virtual-hosted). Override either with s3_force_path_style.
+#   Set s3_server_side_encryption to AES256 only when the endpoint supports SSE-S3 and uploads should request it.
 #   s3_checksum must be md5. s3_retry_count counts extra attempts. s3_rotation_daily/weekly/monthly/yearly set
 #   independent positive remote days. s3_migrate_plaintext explicitly permits uploading older unencrypted archives
 #   when encryption is active. Failed or pending archives retain their predecessors.
@@ -76,16 +71,14 @@
 # @api public
 class mysql (
   Sensitive[String]                                      $automysqlbackup_password,
-  String                                                 $automysqlbackup_backupdir            = '/var/lib/automysqlbackup',
-  Optional[Sensitive[String]]                            $automysqlbackup_s3_access_key_id     = undef,
-  Optional[Sensitive[String]]                            $automysqlbackup_s3_secret_access_key = undef,
-  Hash                                                   $automysqlbackup_settings             = {},
-  Integer                                                $nice_level                           = 12,
-  String                                                 $package_name                         = 'mysql',
-  Float                                                  $package_version                      = 8.0,
-  Optional[Enum['auth_socket', 'caching_sha2_password']] $root_authentication                  = undef,
-  Optional[Sensitive[String]]                            $root_password                        = undef,
-  Hash                                                   $settings                             = {},
+  String                                                 $automysqlbackup_backupdir = '/var/lib/automysqlbackup',
+  Mysql::BackupSettings                                  $automysqlbackup_settings  = {},
+  Integer                                                $nice_level                = 12,
+  String                                                 $package_name              = 'mysql',
+  Float                                                  $package_version           = 8.0,
+  Optional[Enum['auth_socket', 'caching_sha2_password']] $root_authentication       = undef,
+  Optional[Sensitive[String]]                            $root_password             = undef,
+  Hash                                                   $settings                  = {},
 ) {
   # Both explicit socket authentication and password management own the administrative configuration.
   $root_managed = $root_authentication != undef or $root_password != undef
@@ -143,8 +136,8 @@ class mysql (
   $rclone_package = 'rclone'
   $profile_dir = "/etc/${automysqlbackup_name}"
 
-  # Set automysqlbackup default values
-  $automysqlbackup_values = {
+  # Only these public archive options are written to the shell configuration.
+  $archive_defaults = {
     'do_monthly'                    => '01',
     'do_weekly'                     => 6,
     'do_yearly'                     => 0,
@@ -159,7 +152,7 @@ class mysql (
     's3_credentials_file'           => "${profile_dir}/${rclone_package}.conf",
     's3_enabled'                    => false,
     's3_endpoint'                   => '',
-    's3_force_path_style'           => true,
+    's3_force_path_style'           => undef,
     's3_migrate_plaintext'          => false,
     's3_region'                     => '',
     's3_retry_count'                => 3,
@@ -168,19 +161,29 @@ class mysql (
     's3_rotation_weekly'            => 90,
     's3_rotation_yearly'            => 2555,
     's3_server_name'                => '',
-    'encrypt'                       => 'no',
-    'encrypt_password'              => '',
+  }
+  $dump_defaults = {
     'mysql_dump_compression'        => $bzip2_package,
     'mysql_dump_single_transaction' => 'yes',
     'mysql_dump_skip_lock_tables'   => 'yes',
   }
 
-  # Merge backup defaults with user settings.
-  $automysqlbackup_default = stdlib::merge($automysqlbackup_values, $automysqlbackup_settings)
+  # Validate the backup target and keep credentials confined to the private rclone profile.
+  $backup = basic_settings::backup_s3($archive_defaults + $dump_defaults + $automysqlbackup_settings)
+  $s3_enabled = $backup['s3_enabled']
+  $s3_profile = $backup['s3_credentials_file']
 
-  # Only the explicit S3 switch activates the private client profile.
-  $s3_enabled = $automysqlbackup_default['s3_enabled'] in [true, 'yes']
-  $s3_profile = $automysqlbackup_default['s3_credentials_file']
+  # The standalone shell client expects yes/no switches and a numeric dry-run flag.
+  $yes_no = { true => 'yes', false => 'no' }
+  $archive_settings = $backup.filter |$name, $_value| { $name in $archive_defaults } + {
+    'dryrun'               => $backup['dryrun'] in [true, 1, '1'] ? {
+      true    => '1',
+      default => '0',
+    },
+    's3_enabled'           => $yes_no[$s3_enabled],
+    's3_force_path_style'  => $yes_no[$backup['s3_force_path_style']],
+    's3_migrate_plaintext' => $yes_no[$backup['s3_migrate_plaintext'] in [true, 'yes']],
+  }
 
   # Basic variable
   $script_path = "/usr/local/lib/puppet/${database_engine}-grant.sh"
@@ -216,14 +219,10 @@ class mysql (
     },
   }
 
-  # Check the server series and any active S3 profile before declaring dependent resources.
-  $s3_profile_valid = !$s3_enabled or [
-    $automysqlbackup_s3_access_key_id,
-    $automysqlbackup_s3_secret_access_key,
-  ].all |$credential| {
-    $credential != undef and $credential.unwrap !~ /\A\z|\A\s|\s\z|[[:cntrl:]]/
-  }
-  if ($version_profile != undef and $s3_profile_valid) {
+  # OpenSSL reads one bounded passphrase line. Count the UTF-8 bytes consumed by its file descriptor.
+  $valid_openssl_input = $automysqlbackup_password.unwrap !~ /[\x00\r\n]/ and
+    Binary.new($automysqlbackup_password.unwrap, '%s').length <= 1023
+  if ($version_profile != undef and $valid_openssl_input) {
     # Share modern account and grant behavior with every dependent resource and template.
     $modern_accounts = $version_profile in [$modern_version_profile, $profile_without_native_auth]
 
@@ -430,7 +429,7 @@ class mysql (
     }
 
     # Install package for automysqlbackup
-    case $automysqlbackup_default['mysql_dump_compression'] {
+    case $backup['mysql_dump_compression'] {
       'gzip': {
         # Reuse the package titles in installation and dependency declarations.
         $pigz_package = 'pigz'
@@ -520,6 +519,12 @@ class mysql (
           group  => 'root',
           mode   => '0700',
         }
+      }
+
+      # rclone's INI profile accepts its key pair separately from the public archive configuration.
+      $rclone_credentials = {
+        'access_key_id'     => $backup['s3_access_key_id'],
+        'secret_access_key' => $backup['s3_secret_access_key'],
       }
 
       # Keep the rendered key pair out of filebucketing and Puppet diffs.
@@ -716,7 +721,7 @@ class mysql (
     # Report the unsupported server series first when both checks fail.
     $configuration_error = $version_profile ? {
       undef   => "mysql::package_version or enabled repository selects unsupported MySQL series ${version}; choose 8.0, 8.4 or 9.7",
-      default => 'Both protected S3 credentials are required. Use nonempty single-line values without surrounding whitespace.',
+      default => 'Backup passphrase must be a single line of at most 1023 bytes without NUL',
     }
     fail($configuration_error)
   }

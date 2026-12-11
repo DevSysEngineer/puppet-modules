@@ -12,6 +12,19 @@
 #     ssl_certificate_key => '/etc/gitlab/ssl/privkey.pem',
 #   }
 #
+# @param back_type
+#   Remote backup type. The default undef keeps archives local. Set 's3' to validate the S3 settings and upload.
+#
+# @param backup_settings
+#   keep_time sets local retention in seconds for every backup type.
+#   With back_type set to 's3', supply s3_endpoint (HTTPS origin) and s3_bucket (bucket name only).
+#   s3_server_name selects the prefix <server>/gitlab/. It defaults to the host fact FQDN, then hostname.
+#   Supply s3_access_key_id and s3_secret_access_key as Sensitive strings. s3_provider defaults to Other.
+#   Addressing defaults to path style for Other and virtual-hosted for AWS. Override it with s3_force_path_style.
+#   Omit s3_region to use the S3 client's default signing region.
+#   s3_multipart_chunk_size sets the part size in bytes. Set s3_server_side_encryption to AES256 to request SSE-S3.
+#   Set remote expiry with lifecycle rules on the GitLab prefix.
+#
 # @param database_shared_buffers
 #   PostgreSQL shared buffer setting rendered into `gitlab.rb`.
 #
@@ -55,6 +68,8 @@
 #
 # @api public
 class gitlab::config (
+  Optional[Enum['s3']] $back_type                = undef,
+  Hash[String, Any]    $backup_settings          = {},
   String               $database_shared_buffers  = '256MB',
   Boolean              $https                    = false,
   Optional[Integer]    $logrotate_rotate         = undef,
@@ -128,6 +143,22 @@ class gitlab::config (
       $letsencrypt = false
     }
 
+    # Select the remote backend before validating its configuration.
+    if ($back_type == 's3') {
+      # The selected S3 backend uses the shared validator and Fog's AWS driver for compatible endpoints.
+      $s3_settings = assert_type(Gitlab::BackupSettings, $backup_settings)
+      $backup = basic_settings::backup_s3($s3_settings + { 's3_enabled' => true })
+      $backup_directory = "${$backup['s3_server_name']}/gitlab"
+      $backup_credentials = {
+        'aws_access_key_id'     => $backup['s3_access_key_id'],
+        'aws_secret_access_key' => $backup['s3_secret_access_key'],
+      }
+    } else {
+      # Local archives still use keep_time. Inactive S3 options may come from shared Hiera data.
+      $local_settings = $backup_settings.filter |$key, $_value| { $key !~ /\As3_/ }
+      $backup = assert_type(Gitlab::BackupSettings, $local_settings)
+    }
+
     # Use the same exec titles in refresh and ordering relationships.
     $reconfigure_exec = 'gitlab_config_reconfigure'
 
@@ -138,14 +169,16 @@ class gitlab::config (
       refreshonly => true,
     }
 
-    # Gitlab config
+    # Protect the S3 key pair during rotation and when removing it from an existing configuration.
     file { '/etc/gitlab/gitlab.rb':
-      ensure  => file,
-      content => template('gitlab/gitlab.rb'),
-      owner   => 'root',
-      group   => 'root',
-      mode    => '0600',
-      notify  => Exec[$reconfigure_exec],
+      ensure    => file,
+      content   => Sensitive.new(template('gitlab/gitlab.rb', 'gitlab/backup.rb.erb')),
+      backup    => false,
+      show_diff => false,
+      owner     => 'root',
+      group     => 'root',
+      mode      => '0600',
+      notify    => Exec[$reconfigure_exec],
     }
   } else {
     fail('Class gitlab is not defined, but is required for gitlab::config')

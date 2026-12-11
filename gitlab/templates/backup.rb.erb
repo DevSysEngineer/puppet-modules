@@ -1,0 +1,27 @@
+<% if @backup['keep_time'] -%>
+
+gitlab_rails['backup_keep_time'] = <%= @backup['keep_time'] %>
+<% end -%>
+<% if @backup['s3_enabled'] -%>
+
+gitlab_rails['backup_upload_connection'] = {
+  'provider' => 'AWS',
+  'endpoint' => <%= @backup['s3_endpoint'].dump %>,
+  'path_style' => <%= @backup['s3_force_path_style'] %>,
+<% unless @backup['s3_region'].to_s.empty? -%>
+  'region' => <%= @backup['s3_region'].dump %>,
+<% end -%>
+<% @backup_credentials.each do |name, key| -%>
+  <%= name.dump %> => <%= key.unwrap.dump %>,
+<% end -%>
+}
+gitlab_rails['backup_upload_remote_directory'] = <%= @backup['s3_bucket'].dump %>
+gitlab_rails['env'] ||= {}
+gitlab_rails['env']['DIRECTORY'] = <%= @backup_directory.dump %>
+<% if @backup['s3_multipart_chunk_size'] -%>
+gitlab_rails['backup_multipart_chunk_size'] = <%= @backup['s3_multipart_chunk_size'] %>
+<% end -%>
+<% if @backup['s3_server_side_encryption'] -%>
+gitlab_rails['backup_upload_storage_options'] = { 'server_side_encryption' => <%= @backup['s3_server_side_encryption'].dump %> }
+<% end -%>
+<% end -%>

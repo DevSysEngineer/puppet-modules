@@ -638,6 +638,46 @@ class { 'gitlab::config':
 
 Het [GitLab-profiel](examples/site.pp#L163) combineert GitLab met de serverbasis. De Puppet Strings bij [`gitlab`](gitlab/manifests/init.pp) en [`gitlab::config`](gitlab/manifests/config.pp) beschrijven installatie en configuratie.
 
+#### GitLab-back-ups op S3 bewaren
+
+Met `back_type => 's3'` uploadt `sudo gitlab-backup create` het lokale applicatiearchief naar `<server>/gitlab/<archiefnaam>.tar` in een bestaande bucket. Zo kunnen GitLab en AutoMySQLBackup op dezelfde server één bucket delen. Kies een blijvende `s3_server_name` of laat Puppet de FQDN uit de hostfacts gebruiken, met de hostnaam als terugval. Geef de GitLab-sleutel upload- en multipartrechten voor de eigen prefix.
+
+De standaardwaarde `undef` houdt de archieven lokaal. Je kunt `keep_time` ook dan gebruiken. Puppet controleert de S3-instellingen zodra je `s3` kiest.
+
+Kies voor S3-compatibele opslag de standaardwaarde `Other`. Voor Amazon S3 kun je `s3_provider: AWS` kiezen. Geef in beide gevallen het HTTPS-endpoint van de dienst op, eventueel met poort. `Other` gebruikt standaard padadressering en `AWS` gebruikt de bucketnaam als subdomein. Met `s3_force_path_style` kun je dit voor jouw endpoint aanpassen. GitLab gebruikt voor beide aanbieders de Fog-driver `AWS`. [GitLab-configuratie voor S3-compatibele opslag](https://docs.gitlab.com/administration/backup_restore/backup_gitlab/#digital-ocean-spaces).
+
+Dit profiel bewaart lokale archieven één dag en haalt beide sleutels als `Sensitive[String]` uit beveiligde Hiera-data. Gebruik voor de twee Hiera-sleutels de volgende lookupinstelling.
+
+```yaml
+lookup_options:
+  '^profile::backup::gitlab_(access_key_id|secret_access_key)$':
+    convert_to: Sensitive
+```
+
+```puppet
+$gitlab_access_id = lookup('profile::backup::gitlab_access_key_id', Sensitive[String])
+$gitlab_secret    = lookup('profile::backup::gitlab_secret_access_key', Sensitive[String])
+
+class { 'gitlab::config':
+  back_type       => 's3',
+  backup_settings => {
+    's3_provider'          => 'Other',
+    's3_endpoint'          => 'https://objects.example.net',
+    's3_bucket'            => 'backups',
+    's3_server_name'       => 'git01.example.net',
+    's3_access_key_id'     => $gitlab_access_id,
+    's3_secret_access_key' => $gitlab_secret,
+    'keep_time'            => 86400,
+  },
+}
+```
+
+Bij automatische parameterlookup zet je in Hiera `gitlab::config::back_type: s3` en plaats je de instellingen onder `gitlab::config::backup_settings`. Gebruik daar voor de twee sleutelvelden de aliassen `"%{alias('profile::backup::gitlab_access_key_id')}"` en `"%{alias('profile::backup::gitlab_secret_access_key')}"`.
+
+Laat de bestaande back-upplanning `gitlab-backup create` uitvoeren of plan die opdracht op de GitLab-host. Na de Puppet-run kun je dezelfde opdracht handmatig testen. Controleer in dit voorbeeld of het archief onder `git01.example.net/gitlab/` staat. Een expliciete `DIRECTORY` bij de opdracht vervangt de volledige prefix. Stel de externe bewaartermijn met een lifecycle-regel op de GitLab-prefix in. Voor afzonderlijke week- of maandtermijnen kan de planning bijvoorbeeld `DIRECTORY=git01.example.net/gitlab/weekly` meegeven. [GitLab-documentatie over back-ups en externe opslag](https://docs.gitlab.com/administration/backup_restore/backup_gitlab/#upload-backups-to-a-remote-cloud-storage).
+
+Reserveer lokale ruimte voor het archief. Standaard volgt GitLab het encryptiebeleid van de bucket. Stel `s3_server_side_encryption: AES256` alleen in als de aanbieder SSE-S3 ondersteunt en je dit per upload wilt aanvragen. De lokale tar blijft leesbaar voor de back-upgebruiker. Maak voor herstel ook een afzonderlijke kopie van `/etc/gitlab` met `sudo gitlab-ctl backup-etc` en bewaar die beveiligd buiten de host, gescheiden van de applicatiearchieven. Stel gegevens die GitLab al in objectopslag bewaart afzonderlijk veilig. Test het gedownloade archief op dezelfde GitLab-versie en -editie. [GitLab-configuratie veiligstellen](https://docs.gitlab.com/omnibus/settings/backups/).
+
 ### `letsencrypt`
 
 <a id="doel-3"></a>
@@ -718,23 +758,41 @@ De bestaande `automysqlbackup`-service maakt de dumps eerst lokaal. Met S3 inges
 
 Kies voor iedere server een eigen, blijvende naam. Zonder alias gebruikt Puppet de FQDN uit de hostfacts en anders de hostnaam. Laat per endpoint, bucket en servernaam één AutoMySQLBackup-installatie schrijven. Andere diensten kunnen onder dezelfde servernaam een eigen map gebruiken. Beperk het lijstrecht tot `<server>/automysqlbackup/` en de paden daaronder. Geef de sleutel daar lees-, schrijf-, multipart- en verwijderrechten. Een schrijver met verwijderrecht kan zijn eigen historie wissen. Stem eventuele bewaarsloten, versiebeheer en vervalregels daarop af.
 
-Dit Hiera-voorbeeld bewaart per reeks de laatste geldige lokale kopie. Lever daarnaast `mysql::automysqlbackup_password`, `mysql::automysqlbackup_s3_access_key_id` en `mysql::automysqlbackup_s3_secret_access_key` als `Sensitive` uit je beveiligde Hiera-bron.
+Dit profiel bewaart per reeks de laatste geldige lokale kopie. De S3-sleutels staan als `Sensitive[String]` in `automysqlbackup_settings`. Lever het wachtwoord voor lokale archiefversleuteling apart als `mysql::automysqlbackup_password` uit je beveiligde Hiera-bron. Pas dezelfde `convert_to: Sensitive`-instelling ook op die Hiera-sleutel toe.
 
 ```yaml
-mysql::automysqlbackup_settings:
-  local_retention_mode: latest
-  s3_enabled: true
-  s3_endpoint: 'https://objects.example.net'
-  s3_bucket: mysql-backups
-  s3_server_name: db01.example.net
-  s3_force_path_style: true
-  s3_rotation_daily: 30
-  s3_rotation_weekly: 90
-  s3_rotation_monthly: 365
-  s3_rotation_yearly: 2555
-  do_yearly: '01-01'
-  dryrun: true
+lookup_options:
+  '^profile::backup::mysql_(access_key_id|secret_access_key)$':
+    convert_to: Sensitive
 ```
+
+```puppet
+$mysql_access_id = lookup('profile::backup::mysql_access_key_id', Sensitive[String])
+$mysql_secret    = lookup('profile::backup::mysql_secret_access_key', Sensitive[String])
+
+class { 'mysql':
+  automysqlbackup_settings => {
+    'local_retention_mode' => 'latest',
+    's3_enabled'           => true,
+    's3_provider'          => 'Other',
+    's3_endpoint'          => 'https://objects.example.net',
+    's3_bucket'            => 'mysql-backups',
+    's3_server_name'       => 'db01.example.net',
+    's3_access_key_id'     => $mysql_access_id,
+    's3_secret_access_key' => $mysql_secret,
+    's3_rotation_daily'    => 30,
+    's3_rotation_weekly'   => 90,
+    's3_rotation_monthly'  => 365,
+    's3_rotation_yearly'   => 2555,
+    'do_yearly'            => '01-01',
+    'dryrun'               => true,
+  },
+}
+```
+
+Bij automatische parameterlookup zet je deze velden onder `mysql::automysqlbackup_settings` in Hiera. Gebruik voor de twee sleutelvelden de aliassen `"%{alias('profile::backup::mysql_access_key_id')}"` en `"%{alias('profile::backup::mysql_secret_access_key')}"`.
+
+Ook rclone gebruikt voor `Other` standaard padadressering en voor `AWS` de bucketnaam als subdomein. Geef een HTTPS-endpoint op en gebruik `s3_force_path_style` als de aanbieder een andere adressering verwacht. De bucket bepaalt standaard de encryptie van opgeslagen objecten. Stel `s3_server_side_encryption: AES256` alleen in als de aanbieder dit ondersteunt en je het per upload wilt aanvragen. [S3-instellingen van rclone](https://rclone.org/s3/#s3-server-side-encryption).
 
 Voer `/usr/local/sbin/automysqlbackup` eerst met `dryrun: true` uit. Controleer het serverpad, de herkende historische bestanden en de voorgestelde bewaartermijnen. Zet `dryrun` daarna op `false`. Het eerste gebruik van een bestemming begint met een inventarisatie. Bestaande versleutelde archieven gaan mee. Upload van historische platte tekst naar een bestemming met actieve archiefversleuteling vereist expliciet `s3_migrate_plaintext: true`. Onbekende bestanden, dubbelzinnige lokale tijden en historische gecombineerde dumps zonder vastgelegde selectie vragen beoordeling. Houd de lokale historie beschikbaar tot de migratie en een proefherstel zijn gecontroleerd.
 

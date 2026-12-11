@@ -792,7 +792,8 @@ prepare_rclone() {
         [[ -n "$value" && "$seen" != *" $key "* ]] || return 1
         case "$key" in
             type) [[ "$value" == s3 ]] || return 1 ;;
-            provider) [[ "$value" == Other ]] || return 1 ;;
+            provider) [[ "$value" == Other || "$value" == AWS ]] || return 1 ;;
+            server_side_encryption) [[ "$value" == AES256 ]] || return 1 ;;
             env_auth) [[ "$value" == false ]] || return 1 ;;
             no_check_bucket) [[ "$value" == true ]] || return 1 ;;
             access_key_id|secret_access_key) ;;

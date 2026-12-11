@@ -9,6 +9,10 @@
     "issues_url": "https://github.com/DevSysEngineer/puppet-modules/issues",
     "dependencies": [
         {
+            "name": "puppetmodules-basic_settings",
+            "version_requirement": ">= 3.1.0 < 4.0.0"
+        },
+        {
             "name": "puppetlabs-stdlib",
             "version_requirement": ">= 9.0.0 < 11.0.0"
         }

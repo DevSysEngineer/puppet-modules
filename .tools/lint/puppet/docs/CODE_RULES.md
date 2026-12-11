@@ -3512,6 +3512,8 @@ Houd instellingen die alleen voor een aanvullende voorziening nodig zijn bij die
 
 Een class of defined type berekent zelf de afgeleide implementatiewaarden die uitsluitend nodig zijn voor de configuratie of templates die het beheert. Callers leveren de oorspronkelijke configuratie aan; ze berekenen interne waarden niet vooraf om die als parameters terug te geven. Selecteer bijvoorbeeld protocolspecifieke instellingen en bepaal interne identifiers, hashes, bestandspaden en gedeeld eigenaarschap binnen de ontvangende component.
 
+Los configuratievragen bij voorkeur eerst in Puppet op. Leg toegestane invoer vast in parametertypen en valideer combinaties, bepaal defaults en normaliseer waarden in het `.pp`-manifest. Als meerdere modules hetzelfde contract gebruiken, kunnen ze één Puppet-functie aanroepen. De template schrijft de voorbereide waarden in het doelformaat, verzorgt daarvoor escaping en neemt optionele tekst op wanneer de voorbereide instelling dat vraagt. Een zelfstandig uitvoerbaar programma controleert tijdens uitvoering ook de actuele invoer en hosttoestand waarop het vertrouwt.
+
 De bestaande class of define mag die berekeningen rechtstreeks uitvoeren; een extra component is daarvoor niet vereist.
 
 Hergebruik een toepasselijke keuze die de aanroepende of parentclass al beheert, zoals de selectie van een service manager. Geef die keuze via de bestaande interface door; voeg geen tweede parameter, default of onafhankelijke detectie toe die dezelfde keuze kan tegenspreken. Behoud het onderscheid tussen expliciet ingeschakeld, expliciet uitgeschakeld en niet opgegeven wanneer de interface deze toestanden ondersteunt. Een runtimecontrole toetst vervolgens of de verwachte toestand werkelijk bestaat; zij bepaalt de beheerde keuze niet opnieuw. Volg voor parentwaarden de [classcontroles](#classcontroles-hergebruiken) en voor de uitvoering de [runtimebronkeuze](OPERATIONAL_RULES.md#actuele-hosttoestand-uit-kernelgegevens-bepalen).
@@ -3542,6 +3544,8 @@ Namen, resourcetype en afstand tot een variabele bewijzen geen juiste plaats. De
 
 Handmatig reviewscenario: Een daemonconfiguratiebestand verhuist naar de monitoringsectie alleen omdat monitoring het leest.
 
+Handmatig reviewscenario: Twee ERB-templates valideren allebei een opslagendpoint en kiezen een eigen defaultpoort. Dezelfde invoer kan daardoor per module een ander resultaat krijgen.
+
 Handmatig reviewscenario: Een profiel berekent transport, socket-identiteit, include-pad en primaire eigenaar en geeft die via extra parameters aan de vhostcomponent. Keur dit af: het profiel bereidt interne listen-configuratie voor die de vhostcomponent zelf uit de broninvoer kan afleiden.
 
 Handmatig reviewscenario: De parentclass schakelt een integratie uit, maar een onderliggende registratie kiest die opnieuw op basis van een geïnstalleerd commando. Keur dit af: de registratie negeert de bestaande keuze.
@@ -3549,6 +3553,8 @@ Handmatig reviewscenario: De parentclass schakelt een integratie uit, maar een o
 **Correct voorbeeld**
 
 Handmatig reviewscenario: Laat daemonconfiguratie bij de daemon; groepeer uitsluitend monitoringinstellingen bij de registratie.
+
+Handmatig reviewscenario: Beide manifests gebruiken dezelfde Puppet-functie voor het endpoint. Een ongeldige poort geeft bij compilatie dezelfde fout bij beide modules. Iedere template schrijft het voorbereide endpoint met de escaping van zijn eigen doelformaat.
 
 Handmatig reviewscenario: Een profiel geeft adressen, poorten, protocolkeuzes en socketopties aan `nginx::server`. Dit defined type berekent zelf transport, socket-identiteit, include-pad, eigenaarschap en effectieve opties. Het beheert de gedeelde socketconfiguratie en geeft voorbereide listen- of includeregels aan zijn templates. Meerdere vhosts delen één configuratie-eigenaar per socket; hiervoor is geen aparte listen-define nodig.
 
@@ -3562,7 +3568,7 @@ Een pad van een bestand dat de aanroeper beheert kan geldige broninvoer zijn. Ee
 
 **Handmatige review**
 
-Stel per instelling vast welk onderdeel zij configureert; beoordeel functie, voorwaarden en evaluatievolgorde in het complete blok. Volg de broninvoer via de component tot de gerenderde configuratie en verwijder overbodige afgeleide parameters. Controleer bij gedeelde objecten unieke registratietitels, één eigenaar per interne identiteit, behoud van opties en conflictdetectie, en alle geraakte aanroepers en relaties.
+Controleer bij een template met validatie, defaults of omzettingen of de eigenaar die in Puppet kan afhandelen. Toets bijbehorende geldige en ongeldige invoer tijdens cataloguscompilatie en controleer de gerenderde configuratie. Stel per instelling vast welk onderdeel zij configureert; beoordeel functie, voorwaarden en evaluatievolgorde in het complete blok. Volg de broninvoer via de component tot de gerenderde configuratie en verwijder overbodige afgeleide parameters. Controleer bij gedeelde objecten unieke registratietitels, één eigenaar per interne identiteit, behoud van opties en conflictdetectie, en alle geraakte aanroepers en relaties.
 
 Controleer bij doorgegeven keuzes dat de bestaande eigenaar leidend blijft en dat expliciete uitschakeling niet dezelfde betekenis krijgt als een ontbrekende waarde. Vergelijk selectie, gegenereerde code en toetsing van de werkelijke toestand afzonderlijk.
 
