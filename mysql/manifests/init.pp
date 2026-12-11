@@ -21,7 +21,7 @@
 #
 # @param automysqlbackup_s3_access_key_id
 #   S3 access key identifier supplied through protected Hiera. Both S3 credentials must be nonempty single lines
-#   when S3 is enabled. Rotate the key pair together to retain access to the same server prefix.
+#   when S3 is enabled. Rotate the key pair together to retain access to the same backup prefix.
 #
 # @param automysqlbackup_s3_secret_access_key
 #   Secret part of the server-specific S3 key. Puppet writes the pair only to the private rclone profile.
@@ -33,6 +33,7 @@
 #   positive local days. do_weekly (1–7), do_monthly (1–31) and do_yearly (MM-DD) schedule additional archives;
 #   0 disables the respective period. dryrun previews without publishing. s3_enabled enables delivery with rclone.
 #   Supply s3_endpoint (HTTPS), s3_bucket and optionally s3_region or s3_server_name (defaults to the system name).
+#   Archives and their verification records are stored under `<s3_server_name>/automysqlbackup/` in the bucket.
 #   s3_force_path_style selects path addressing. s3_credentials_file selects an absolute private INI file.
 #   s3_checksum must be md5. s3_retry_count counts extra attempts. s3_rotation_daily/weekly/monthly/yearly set
 #   independent positive remote days. s3_migrate_plaintext explicitly permits uploading older unencrypted archives

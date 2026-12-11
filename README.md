@@ -714,9 +714,9 @@ Met de systemd-inrichting uit het voorbeeld plant Puppet lokale, versleutelde ba
 
 #### MySQL-back-ups op S3 bewaren
 
-De bestaande `automysqlbackup`-service maakt de dumps eerst lokaal. Met S3 ingeschakeld bewaart hij dezelfde bestanden onder `<server>/<relatief archiefpad>` in een bestaande bucket. Hij leest elk object volledig terug, vergelijkt lengte en MD5 en controleert het bijbehorende `.verified.json`-bestand. Reken voor die eerste controle op ongeveer evenveel download als upload. Het bestaande Bash-programma gebruikt rclone voor S3-verkeer en jq voor de JSON-administratie en bevestigingen.
+De bestaande `automysqlbackup`-service maakt de dumps eerst lokaal. Met S3 ingeschakeld bewaart hij dezelfde bestanden onder `<server>/automysqlbackup/<relatief archiefpad>` in een bestaande bucket. Hij leest elk object volledig terug, vergelijkt lengte en MD5 en controleert het bijbehorende `.verified.json`-bestand. Reken voor die eerste controle op ongeveer evenveel download als upload. Het bestaande Bash-programma gebruikt rclone voor S3-verkeer en jq voor de JSON-administratie en bevestigingen.
 
-Kies voor iedere server een eigen, blijvende naam. Zonder alias gebruikt Puppet de FQDN uit de hostfacts en anders de hostnaam. Controleer in de uitrolinventaris dat iedere combinatie van endpoint, bucket en servernaam maar één schrijver heeft. Geef de sleutel alleen lijstrecht op de exacte prefix met afsluitende slash en daarbinnen lees-, schrijf-, multipart- en verwijderrechten. Een schrijver met verwijderrecht kan zijn eigen historie wissen. Stem eventuele bewaarsloten, versiebeheer en vervalregels daarop af.
+Kies voor iedere server een eigen, blijvende naam. Zonder alias gebruikt Puppet de FQDN uit de hostfacts en anders de hostnaam. Laat per endpoint, bucket en servernaam één AutoMySQLBackup-installatie schrijven. Andere diensten kunnen onder dezelfde servernaam een eigen map gebruiken. Beperk het lijstrecht tot `<server>/automysqlbackup/` en de paden daaronder. Geef de sleutel daar lees-, schrijf-, multipart- en verwijderrechten. Een schrijver met verwijderrecht kan zijn eigen historie wissen. Stem eventuele bewaarsloten, versiebeheer en vervalregels daarop af.
 
 Dit Hiera-voorbeeld bewaart per reeks de laatste geldige lokale kopie. Lever daarnaast `mysql::automysqlbackup_password`, `mysql::automysqlbackup_s3_access_key_id` en `mysql::automysqlbackup_s3_secret_access_key` als `Sensitive` uit je beveiligde Hiera-bron.
 
@@ -744,7 +744,7 @@ Bij een storing blijft een nieuw lokaal bestand naast zijn voorganger staan. De 
 
 Rclone leest standaard `/etc/automysqlbackup/rclone.conf` als root. Bij een afwijkend absoluut pad verzorg je de private bovenliggende map. De standaardlocatie krijgt modus `0700` en het profiel `0600`. Vertrouw de CA van de aanbieder via de systeemopslag of geef het vertrouwde CA-bestand aan de service en de handmatige uitvoering mee via `SSL_CERT_FILE`. Vervang bij sleutelwisseling beide S3-gegevens samen. Bewaar ook oudere versleutelingswachtwoorden buiten de server. Bescherm de Puppet-catalogi, caches en het lokale administratieregister `.state/inventory.json`.
 
-Bewaar de installatie-ID uit `.state/inventory.json` afzonderlijk. Bij herinstallatie kun je een eigen prefix opnieuw koppelen met `automysqlbackup -c /etc/default/automysqlbackup.conf -R INSTALLATIE_ID`. Zet de timer tijdelijk stil, bewaar een eventueel beschadigde `.state` apart en gebruik eerst de proefmodus. Het programma vergelijkt de opgeslagen eigenaar, de bevestigingen en alle opgehaalde bytes voordat het de administratie herstelt. Een nieuwe bestemming begint met een nieuwe migratie. Bij een achtergebleven `.automysqlbackup.lock` controleer je eerst of de geregistreerde schrijver nog actief is.
+Bewaar de installatie-ID uit `.state/inventory.json` afzonderlijk. Bij herinstallatie kun je een eigen prefix opnieuw koppelen met `automysqlbackup -c /etc/default/automysqlbackup.conf -R INSTALLATIE_ID`. Zet de timer tijdelijk stil, bewaar een eventueel beschadigde `.state` apart en gebruik eerst de proefmodus. Het programma vergelijkt de opgeslagen eigenaar, de bevestigingen en alle opgehaalde bytes voordat het de administratie herstelt. Bij een bestemmingswijziging uploadt en verifieert het programma de beschikbare lokale archieven op de nieuwe locatie. Archieven die alleen op de vorige bestemming staan, kun je via hun oorspronkelijke objectpad herstellen. Bij een achtergebleven `.automysqlbackup.lock` controleer je eerst of de geregistreerde schrijver nog actief is.
 
 Pauzeer voor terugval de timer en wacht tot de actieve service is afgelopen. Bewaar archieven, administratie en herstelsleutels. Stel `s3_enabled: false`, lokale dagretentie en de gewenste lokale termijnen in. Controleer het plan en hervat de timer. Openstaande overdrachten houden hun lokale kopieën beschermd. Verplaats die kopieën eerst naar veilige opslag als je teruggaat naar een oudere versie van het script.
 
@@ -755,7 +755,7 @@ Kies het gewenste archief op basis van server, databasenaam, periode en oorspron
 ```bash
 umask 077
 rc=(rclone --config /etc/automysqlbackup/rclone.conf --s3-endpoint https://objects.example.net --s3-force-path-style=true)
-object='backup:mysql-backups/db01.example.net/daily/app/daily_app_2026-12-05_05h00m_Saturday.sql.gz.enc'
+object='backup:mysql-backups/db01.example.net/automysqlbackup/daily/app/daily_app_2026-12-05_05h00m_Saturday.sql.gz.enc'
 "${rc[@]}" copyto "$object.verified.json" receipt.json &&
     "${rc[@]}" copyto "$object" archive.enc &&
     size=$(stat -c %s -- archive.enc) &&

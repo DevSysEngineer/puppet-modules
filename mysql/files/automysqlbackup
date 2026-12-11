@@ -642,8 +642,9 @@ configure_archive_target() {
         setting="CONFIG_s3_rotation_$period"
         [[ "${!setting}" =~ ^[1-9][0-9]*$ ]] || return 1
     done
-    S3_PREFIX="backup:$CONFIG_s3_bucket/$server/"
-    S3_TARGET=$($JQ -nac --args '$ARGS.positional' -- "$endpoint" "$CONFIG_s3_bucket" "$server")
+    local archive_prefix="$server/automysqlbackup"
+    S3_PREFIX="backup:$CONFIG_s3_bucket/$archive_prefix/"
+    S3_TARGET=$($JQ -nac --args '$ARGS.positional' -- "$endpoint" "$CONFIG_s3_bucket" "$archive_prefix")
 }
 
 discover_archives() {
