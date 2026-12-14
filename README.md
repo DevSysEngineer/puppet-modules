@@ -1313,6 +1313,7 @@ Bij `package => 'openitcockpit'` zijn de locaties onder `/etc/openitcockpit-agen
 | Check | Eigen status of cache |
 | --- | --- |
 | APT | `apt/<source>_<version>.txt` |
+| AutoMySQLBackup | `automysqlbackup/db.<databasenaam>` (eerste waarneming bij automatische detectie) |
 | NCSC-adviezen | `ncsc_advisories/state.json` en NCSC-broncache |
 | Mirth Connect | `mirth_connect/mirth_queue_state.txt` |
 | Docker Compose | `docker_compose_<registratienaam>/docker_compose_<registratienaam>.state` |
@@ -1357,6 +1358,7 @@ Interpretation:
 
 - [`check_apt`](basic_settings/templates/monitoring/check_apt)
 - [`check_audit`](basic_settings/templates/monitoring/check_audit)
+- [`check_automysqlbackup`](mysql/templates/check_automysqlbackup)
 - [`check_compose`](docker/templates/compose/check_compose)
 - [`check_eset`](basic_settings/templates/monitoring/check_eset)
 - [`check_gitlab`](gitlab/templates/check_gitlab)

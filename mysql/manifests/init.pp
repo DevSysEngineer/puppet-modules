@@ -133,6 +133,7 @@ class mysql (
 
   # Both profiles share the private directory name and the backup client's package title.
   $automysqlbackup_name = 'automysqlbackup'
+  $backup_run_at = '05:00'
   $rclone_package = 'rclone'
   $profile_dir = "/etc/${automysqlbackup_name}"
 
@@ -578,6 +579,29 @@ class mysql (
       require => Package[$management_packages],
     }
 
+    # Register the archive check wherever this module installs the backup, including client-only hosts.
+    if ($monitoring_enable and $monitoring_package != 'none') {
+      # Without a managed timer only completed calendar days have a known deadline.
+      $check_run_at = $systemd_enable ? {
+        true    => $backup_run_at,
+        default => '',
+      }
+
+      # Store automatic database discovery dates in the agent's private state directory.
+      basic_settings::monitoring::custom { $automysqlbackup_name:
+        template      => 'mysql/check_automysqlbackup',
+        template_data => { 'run_at' => $check_run_at },
+        friendly      => 'AutoMySQLBackup archives',
+        state         => true,
+        interval      => 900,
+        timeout       => 180,
+        require       => [
+          File["/etc/default/${automysqlbackup_name}.conf"],
+          Package[$management_packages],
+        ],
+      }
+    }
+
     # Use the same systemd selection for database backups, service settings, and monitoring.
     if ($systemd_enable) {
       # Create systemd service
@@ -616,14 +640,14 @@ class mysql (
       # Create systemd timer
       $timer_state = $basic_settings_enable ? { true => undef, default => 'running' }
 
-      # Schedule the daily backup with the startup state selected for the host's service management.
+      # The archive check owns the agent registration for this name. Keep the timer for scheduling only.
       basic_settings::systemd::timer { $automysqlbackup_name:
         description        => 'Automysqlbackup timer',
-        monitoring_enable  => $monitoring_enable,
+        monitoring_enable  => false,
         monitoring_package => $monitoring_package,
         state              => $timer_state,
         timer              => {
-          'OnCalendar' => '*-*-* 5:00',
+          'OnCalendar' => "*-*-* ${backup_run_at}",
         },
         unit               => {
           'After'   => "${package_name}.service",

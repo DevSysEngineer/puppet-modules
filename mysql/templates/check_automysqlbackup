@@ -1,0 +1,1167 @@
+#!/bin/sh
+# Managed by puppet
+
+# Standalone use requires the rendered plugin, POSIX sh and awk, GNU coreutils, findutils, sed and jq.
+# A pending scheduled backup requires access to the host's Linux process table.
+# Automatic database selection needs the MySQL client and a private agent state directory.
+# S3 uses the backup service's rclone profile and list access to its own prefix.
+# A confirmed archive failure (2) takes precedence over incomplete inspection (3) and delays (1).
+
+<%= scope.function_template(['basic_settings/monitoring/_output']) %>
+
+# Report invocation and prerequisite failures without exposing configuration or client diagnostics.
+die() {
+    monitor_error 'AutoMySQLBackup check cannot run: ' "$1"
+    exit 3
+}
+
+# Commands used on every host. Discover optional clients only when their input is needed.
+AWK=$(command -v awk 2>/dev/null) || die 'awk not available'
+DATE=$(command -v date 2>/dev/null) || die 'date not available'
+ENV=$(command -v env 2>/dev/null) || die 'env not available'
+FIND=$(command -v find 2>/dev/null) || die 'find not available'
+JQ=$(command -v jq 2>/dev/null) || die 'jq not available'
+MKTEMP=$(command -v mktemp 2>/dev/null) || die 'mktemp not available'
+RM=$(command -v rm 2>/dev/null) || die 'rm not available'
+STAT=$(command -v stat 2>/dev/null) || die 'stat not available'
+
+# Read the service configuration and use its managed timer in the host time zone.
+CONFIG_FILE=/etc/default/automysqlbackup.conf
+BACKUP_SCRIPT=/usr/local/sbin/automysqlbackup
+RUN_AT='<%= @template_data.fetch("run_at") %>'
+STATE_DIR="${STATE_DIR:-<%= @state_dir %>}"
+DETAIL_LIMIT="${DETAIL_LIMIT:-6000}"
+LC_ALL=C
+export LC_ALL
+
+# Each source can fail independently. Keep partial observations and the final status separate.
+TAB=$(printf '\t')
+STATE_CODE=0
+LONG_OUTPUT=''
+SUMMARY=''
+UNKNOWN_REASON=''
+
+# Select the agent registration's private history and the long-output character limit.
+USAGE_TEXT="Usage: $0 [-S directory] [-l characters] [-h]
+STATE_DIR (-S) selects the existing private directory for database discovery. The default comes from the agent registration.
+DETAIL_LIMIT (-l) limits diagnostic text to a positive number of characters, default 6000.
+The last occurrence of an option overrides a nonempty environment value. Empty environment values use the defaults.
+Reads $CONFIG_FILE and checks local archives and configured S3 objects. OpenITCOCKPIT controls the execution timeout.
+Only a running backup can defer a missing archive for the current scheduled run. Delays start one hour after the scheduled time.
+Exit codes are 0 for healthy or in progress, 1 for delayed or dry-run, 2 for missing or invalid archives and 3 for incomplete inspection or invalid usage."
+OPTERR=0
+while getopts ':S:l:h' opt; do
+    case "$opt" in
+        S) STATE_DIR="$OPTARG" ;;
+        l) DETAIL_LIMIT="$OPTARG" ;;
+        *) die "$USAGE_TEXT" ;;
+    esac
+done
+shift $((OPTIND - 1))
+[ "$#" -eq 0 ] || die "$USAGE_TEXT"
+
+# Parse the service's declarative assignments, including quoted names and multiline arrays.
+# Never source the backup runner, hooks or arbitrary commands from its configuration.
+read_config() {
+    $AWK -v work="$WORK" '
+        function setting(name, fallback) {
+            return (name in scalar) ? scalar[name] : fallback
+        }
+
+        function fail() {
+            failed = 1
+            exit 1
+        }
+
+        function finish_word() {
+            if (is_array) item[key, ++count[key]] = word
+            else scalar[key] = word
+            word = ""
+            started = 0
+        }
+
+        # The released local-only template used a fixed SHOW DATABASES pipeline.
+        # Extract its exclusions without executing the pipeline.
+        function legacy_selection(text, group,    parts, part, i, filter, client, slash, tail) {
+            parts = split(text, part, /[[:space:]]*\|[[:space:]]*/)
+            client = scalar["CONFIG_mysql_dump_use_defaults_file"]
+            if (client == "" || part[1] != "(" backtick "mysql --defaults-file=" client " --execute=\"SHOW DATABASES\"") return 0
+            if (parts < 4 || part[2] != "awk " apostrophe "{print $1}" apostrophe) return 0
+            slash = sprintf("%c", 92)
+            tail = "tr " slash slash slash "r" slash slash slash "n " apostrophe slash "n" apostrophe backtick ")"
+            if (part[parts] != tail) return 0
+
+            for (i = 3; i < parts; i++) {
+                if (part[i] !~ /^grep -v \^[A-Za-z0-9_]+\$$/) return 0
+                filter = part[i]
+                sub(/^grep -v \^/, "", filter)
+                sub(/\$$/, "", filter)
+                print "omit\t" group "\t" filter
+            }
+            return 1
+        }
+
+        # Only previously read settings may be referenced in a value.
+        function expand_reference(text,    name, width) {
+            if (match(text, /^\{[a-zA-Z_][a-zA-Z_0-9]*\}/)) {
+                width = RLENGTH
+                name = substr(text, 2, width - 2)
+            } else if (match(text, /^[a-zA-Z_][a-zA-Z_0-9]*/)) {
+                width = RLENGTH
+                name = substr(text, 1, width)
+            } else fail()
+            if (!(name in scalar)) fail()
+            word = word scalar[name]
+            return width
+        }
+
+        function parse_value(text,    i, char, following) {
+            for (i = 1; i <= length(text); i++) {
+                char = substr(text, i, 1)
+                following = substr(text, i + 1, 1)
+                if (escaped) {
+                    word = word char
+                    started = 1
+                    escaped = 0
+                    continue
+                }
+                if (quote == apostrophe) {
+                    if (char == quote) quote = ""
+                    else word = word char
+                    continue
+                }
+                if (char == "\\") {
+                    if (quote == "\"" && following != "" && following != backtick && !index("\\\"$", following)) word = word char
+                    else escaped = 1
+                    continue
+                }
+                if (quote == "\"" && char == "\"") {
+                    quote = ""
+                    continue
+                }
+                if (!quote && (char == apostrophe || char == "\"")) {
+                    quote = char
+                    started = 1
+                    continue
+                }
+                if (!quote && char ~ /[[:space:]]/) {
+                    if (started) finish_word()
+                    if (!is_array) closed = 1
+                    continue
+                }
+                if (!quote && char == "#" && !started && (closed || is_array)) break
+                if (!quote && char == ")" && is_array) {
+                    if (started) finish_word()
+                    is_array = 0
+                    closed = 1
+                    continue
+                }
+                if (closed || char == backtick || (!quote && char ~ /[;&|<>()]/)) fail()
+                if (is_array && !quote && char ~ /[*?\[]/) fail()
+                if (char == "$") i += expand_reference(substr(text, i + 1))
+                else word = word char
+                started = 1
+            }
+
+            # Continue a quoted string, escaped line or open array on the next input line.
+            if (escaped) {
+                escaped = 0
+                return
+            }
+            if (quote) {
+                word = word "\n"
+                return
+            }
+            if (started) finish_word()
+            if (!is_array) key = ""
+        }
+
+        # Standalone profiles without a defaults file need private MySQL option-file quoting.
+        function client_option(option, value, file,    i, char, result) {
+            for (i = 1; i <= length(value); i++) {
+                char = substr(value, i, 1)
+                if (char == "\\" || char == "\"") result = result "\\"
+                if (char == "\n") char = "\\n"
+                else if (char == "\r") char = "\\r"
+                else if (char == "\t") char = "\\t"
+                result = result char
+            }
+            print option "=\"" result "\"" > file
+        }
+
+        function write_client_options(    client, options, port) {
+            client = scalar["CONFIG_mysql_dump_use_defaults_file"]
+            if (client == "") {
+                client = work "/client.cnf"
+                print "[client]" > client
+                client_option("user", setting("CONFIG_mysql_dump_username", "root"), client)
+                client_option("password", scalar["CONFIG_mysql_dump_password"], client)
+            }
+            options = work "/mysql-options"
+            print "--defaults-file=" client > options
+            print "--host=" setting("CONFIG_mysql_dump_host", "localhost") > options
+            port = setting("CONFIG_mysql_dump_port", 3306)
+            if (port != "") print "--port=" port > options
+            if (scalar["CONFIG_mysql_dump_socket"] != "") print "--socket=" scalar["CONFIG_mysql_dump_socket"] > options
+            if (scalar["CONFIG_mysql_dump_usessl"] == "yes") print "--ssl" > options
+        }
+
+        # Legacy configurations can omit settings which the service supplies by default.
+        function policy(period, day, local_days, s3_days) {
+            print "policy", period, setting("CONFIG_do_" period, day),
+                setting("CONFIG_rotation_" period, local_days), setting("CONFIG_s3_rotation_" period, s3_days)
+        }
+
+        function selection(group, name,    i, database) {
+            if (group != "exclude" && !count[name]) {
+                print "auto", group
+                lookup = 1
+            }
+            for (i = 1; i <= count[name]; i++) {
+                database = item[name, i]
+                if (database == "" || database == "." || database == ".." || database ~ /^-|[[:cntrl:]\/\\]/) exit 1
+                print "database", group, database
+            }
+        }
+
+        BEGIN {
+            OFS = "\t"
+            apostrophe = sprintf("%c", 39)
+            backtick = sprintf("%c", 96)
+            scalar["CONFIG_backup_dir"] = "/var/backup/db"
+            item["CONFIG_db_exclude", 1] = "information_schema"
+            count["CONFIG_db_exclude"] = 1
+        }
+
+        # Ignore settings outside the inspection contract, including the archive encryption passphrase.
+        !key {
+            line = $0
+            sub(/^[[:space:]]+/, "", line)
+            if (line == "" || line ~ /^#/ || line ~ /^umask[[:space:]]+[0-7]+([[:space:]]*(#.*)?)?$/) next
+            sub(/^export[[:space:]]+/, "", line)
+            if (!match(line, /^[A-Za-z_][A-Za-z0-9_]*=/)) fail()
+            name = substr(line, 1, RLENGTH - 1)
+            value = substr(line, RLENGTH + 1)
+            is_array = (name ~ /^CONFIG_(db_names|db_month_names|db_exclude|backup_local_files)$/)
+            if (!is_array && name !~ /^CONFIG_(backup_dir|local_retention_mode|do_(weekly|monthly|yearly)|dryrun|encrypt)$/ &&
+                name !~ /^CONFIG_(s3_)?rotation_(daily|weekly|monthly|yearly)$/ &&
+                name !~ /^CONFIG_mysql_dump_(use_separate_dirs|full_schema|dbstatus|differential|use_defaults_file|username|password|host|port|socket|usessl)$/ &&
+                name !~ /^CONFIG_s3_(enabled|endpoint|bucket|server_name|credentials_file|force_path_style|region)$/) next
+
+            if (name ~ /^CONFIG_db_(month_)?names$/ && substr(value, 1, 2) == "(" backtick) {
+                if (!legacy_selection(value, name == "CONFIG_db_names" ? "regular" : "monthly")) fail()
+                count[name] = 0
+                next
+            }
+            key = name
+            closed = 0
+            started = 0
+            word = ""
+            if (is_array) {
+                if (substr(value, 1, 1) != "(") fail()
+                count[key] = 0
+                value = substr(value, 2)
+            } else scalar[key] = ""
+            parse_value(value)
+            next
+        }
+        { parse_value($0) }
+
+        END {
+            if (failed || key != "") exit 1
+            for (name in scalar) {
+                if (name !~ /^CONFIG_mysql_dump_(password|username)$/ && scalar[name] ~ /[[:cntrl:]]/) exit 1
+            }
+            print scalar["CONFIG_backup_dir"] > (work "/root")
+            print setting("CONFIG_local_retention_mode", "days") > (work "/mode")
+            print setting("CONFIG_s3_enabled", "no") > (work "/mode")
+            print setting("CONFIG_dryrun", 0) > (work "/mode")
+
+            policy("daily", 1, 6, 30)
+            policy("weekly", 5, 35, 90)
+            policy("monthly", "01", 150, 365)
+            policy("yearly", 0, 1095, 2555)
+            print "options", setting("CONFIG_mysql_dump_use_separate_dirs", "yes"),
+                setting("CONFIG_mysql_dump_full_schema", "yes"), setting("CONFIG_mysql_dump_dbstatus", "yes"),
+                count["CONFIG_backup_local_files"] + 0, setting("CONFIG_mysql_dump_differential", "no")
+            selection("regular", "CONFIG_db_names")
+            selection("monthly", "CONFIG_db_month_names")
+            selection("exclude", "CONFIG_db_exclude")
+            if (lookup) write_client_options()
+
+            if (scalar["CONFIG_s3_enabled"] == "yes") {
+                s3 = work "/s3"
+                endpoint = scalar["CONFIG_s3_endpoint"]
+                sub(/\/$/, "", endpoint)
+                print endpoint > s3
+                print scalar["CONFIG_s3_bucket"] > s3
+                print scalar["CONFIG_s3_server_name"] > s3
+                print setting("CONFIG_s3_credentials_file", "/etc/automysqlbackup/rclone.conf") > s3
+                print setting("CONFIG_s3_force_path_style", "yes") > s3
+                print scalar["CONFIG_s3_region"] > s3
+            }
+        }' "$CONFIG_FILE"
+}
+
+# Keep failure context alongside the sources that could still be inspected.
+inspection_error() {
+    if [ -n "$UNKNOWN_REASON" ]; then
+        UNKNOWN_REASON="$UNKNOWN_REASON; $1"
+    else
+        UNKNOWN_REASON="$1"
+    fi
+}
+
+# Query the same MySQL endpoint as the service. Only complete, validated names enter the selection.
+discover_databases() {
+    DATABASE_ERROR='mysql not available for automatic database selection'
+    MYSQL=$(command -v mysql 2>/dev/null) || return 1
+    set --
+    while IFS= read -r option; do
+        set -- "$@" "$option"
+    done < "$WORK/mysql-options"
+
+    DATABASE_ERROR='MySQL database discovery failed, check the configured client credentials and server'
+    $ENV -i PATH="$PATH" LC_ALL=C MYSQL_TEST_LOGIN_FILE=/dev/null $MYSQL "$@" \
+        --batch --skip-column-names -e 'SHOW DATABASES' > "$WORK/databases" || return 1
+    DATABASE_ERROR='MySQL returned an unsupported database name'
+    $AWK '
+        $0 == "" || $0 == "." || $0 == ".." || /^-/ || /[[:cntrl:]\/\\]/ { exit 1 }
+        { print "discovered\t" $0 }
+    ' "$WORK/databases" > "$WORK/discovered"
+}
+
+# The agent owns this private directory. Use exclusive creation so concurrent probes preserve the first date.
+remember_databases() {
+    [ -d "$STATE_DIR" ] && [ ! -L "$STATE_DIR" ] && [ -w "$STATE_DIR" ] || return 1
+    [ "$($STAT -c %a -- "$STATE_DIR")" = 700 ] || return 1
+    while IFS="$TAB" read -r record name; do
+        marker="$STATE_DIR/db.$name"
+        if [ ! -e "$marker" ]; then
+            (set -C; : > "$marker") 2>/dev/null || [ -f "$marker" ] || return 1
+        fi
+        [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
+        first=$($STAT -c %Y -- "$marker") || return 1
+
+        # A legacy database directory can predate the agent and its remaining dumps.
+        directory="$BACKUP_DIR/daily/$name"
+        if [ -d "$directory" ] && [ ! -L "$directory" ]; then
+            birth=$($STAT -c %W -- "$directory") || return 1
+            if [ "$birth" -gt 0 ] && [ "$birth" -lt "$first" ]; then
+                first="$birth"
+            fi
+        fi
+        printf 'first\t%s\t%s\n' "$name" "$first" || return 1
+    done < "$WORK/discovered"
+}
+
+# Return physical files only. A failed traversal must never become an empty listing.
+list_local() (
+    [ ! -L "$BACKUP_DIR" ] || return 1
+    [ -e "$BACKUP_DIR" ] || return 0
+    cd -- "$BACKUP_DIR" || return 1
+    set --
+    for folder in daily weekly monthly yearly fullschema status backup_local_files; do
+        [ ! -L "$folder" ] || return 1
+        [ -e "$folder" ] || continue
+        [ -d "$folder" ] || return 1
+        set -- "$@" "$folder"
+    done
+    [ "$#" -gt 0 ] || return 0
+
+    # Keep names intact until control characters and unrelated files have been excluded.
+    $FIND "$@" -maxdepth 2 \( -type d -name '*.partial.????????' -prune \) -o \
+        -type f -exec $STAT --printf '%s\t%Y\t%n\0' -- '{}' + > "$WORK/local.raw" || return 1
+    $JQ -Rs -r 'split("\u0000")[] | select(length > 0) | split("\t") |
+        select(length == 3 and (.[2] | test("[[:cntrl:]]") | not)) |
+        ["file","Local",.[2],.[0],.[1]] | @tsv' "$WORK/local.raw"
+)
+
+# Return the service prefix and exact inventory target. Keep the profile contents out of diagnostics.
+list_s3() {
+    S3_ERROR='invalid S3 destination or configuration'
+    {
+        IFS= read -r endpoint && IFS= read -r bucket && IFS= read -r server &&
+            IFS= read -r profile && IFS= read -r path_style && IFS= read -r region
+    } < "$WORK/s3" || return 1
+    if [ -z "$server" ]; then
+        S3_ERROR='cannot determine the server name for the S3 prefix'
+        HOSTNAME_BIN=$(command -v hostname 2>/dev/null) || return 1
+        server=$($HOSTNAME_BIN -f 2>/dev/null) || server=$($HOSTNAME_BIN) || return 1
+    fi
+
+    S3_ERROR='invalid S3 server, bucket, HTTPS endpoint or path style'
+    case "$server" in
+        ''|[!A-Za-z0-9_-]*|*[!A-Za-z0-9._-]*) return 1 ;;
+    esac
+    case "$bucket" in
+        ''|*[!a-z0-9.-]*) return 1 ;;
+    esac
+    case "$endpoint" in
+        https://?*) ;;
+        *) return 1 ;;
+    esac
+    case "$path_style" in
+        yes) style=true ;;
+        no) style=false ;;
+        *) return 1 ;;
+    esac
+    S3_LOCATION="$bucket/$server/automysqlbackup/"
+    S3_TARGET=$($JQ -nac --args '$ARGS.positional' -- "$endpoint" "$bucket" "$server/automysqlbackup") || return 1
+
+    # Fail this location independently when rclone or the private S3 profile is unavailable.
+    S3_ERROR='rclone not available'
+    RCLONE=$(command -v rclone 2>/dev/null) || return 1
+    S3_ERROR='the rclone profile is unreadable'
+    [ -f "$profile" ] && [ -r "$profile" ] || return 1
+    S3_ERROR='the backup remote in the rclone profile is not configured for S3'
+    $AWK '
+        /^[[:space:]]*\[/ {
+            section = $0
+            gsub(/[[:space:]]/, "", section)
+        }
+        section == "[backup]" && /^[[:space:]]*type[[:space:]]*=/ {
+            sub(/^[^=]*=[[:space:]]*/, "")
+            sub(/[[:space:]]+$/, "")
+            backend = $0
+            count++
+        }
+        END { exit !(count == 1 && backend == "s3") }
+    ' "$profile" || return 1
+
+    # Isolate the read-only request from ambient remote definitions and credentials.
+    set -- --config "$profile" --s3-endpoint "$endpoint" "--s3-force-path-style=$style" \
+        --s3-no-check-bucket --retries 1 --low-level-retries 1
+    [ -z "$region" ] || set -- "$@" --s3-region "$region"
+    [ -z "${SSL_CERT_FILE:-}" ] || set -- "$@" --ca-cert "$SSL_CERT_FILE"
+    S3_ERROR="cannot list $S3_LOCATION (check connectivity, credentials and list access)"
+    $ENV -i PATH=/usr/bin:/bin LC_ALL=C $RCLONE "$@" lsjson -R --files-only --no-modtime --no-mimetype \
+        "backup:$S3_LOCATION" > "$WORK/s3.json" || return 1
+
+    # An empty JSON array is a successful inspection. A partial response is inconclusive.
+    S3_ERROR='rclone returned an incomplete or invalid object listing'
+    $JQ -er 'if type == "array" and all(.[];
+        .IsDir == false and (.Path | type == "string" and length > 0 and (test("[[:cntrl:]]") | not))
+        and (.Size | type == "number" and . >= 0 and floor == .)) then
+        (["listed","S3"] | @tsv), (.[] | ["file","S3",.Path,.Size,0] | @tsv)
+        else error("invalid listing") end' "$WORK/s3.json"
+}
+
+# Read one inventory snapshot for selection, object keys and creation times. Legacy installations have none.
+read_history() {
+    inventory="$BACKUP_DIR/.state/inventory.json"
+    if [ ! -e "$BACKUP_DIR/.state" ] && [ ! -L "$BACKUP_DIR/.state" ]; then
+        return 0
+    fi
+    HISTORY_ERROR='the private backup inventory is missing or unreadable'
+    [ ! -L "$BACKUP_DIR/.state" ] && [ -f "$inventory" ] && [ ! -L "$inventory" ] || return 1
+    HISTORY_ERROR='inventory inspection requires cp, sed, tr and sha256sum'
+    CP=$(command -v cp 2>/dev/null) || return 1
+    SED=$(command -v sed 2>/dev/null) || return 1
+    TR=$(command -v tr 2>/dev/null) || return 1
+    SHA256SUM=$(command -v sha256sum 2>/dev/null) || return 1
+
+    # Hash the original serialized payload before jq converts nanosecond timestamps to numbers.
+    HISTORY_ERROR='cannot read the private backup inventory'
+    $CP -- "$inventory" "$WORK/inventory" || return 1
+    HISTORY_ERROR='the backup inventory checksum is invalid'
+    expected=$($JQ -er '.sha256 | strings | select(test("^[0-9a-f]{64}$"))' "$WORK/inventory") || return 1
+    $SED -En 's/^\{"inventory":(.*),"sha256":"[0-9a-f]{64}"\}$/\1/p' "$WORK/inventory" > "$WORK/payload" || return 1
+    $TR -d '\n' < "$WORK/payload" > "$WORK/hash-input" || return 1
+    digest=$($SHA256SUM < "$WORK/hash-input") || return 1
+    [ "${digest%% *}" = "$expected" ] || return 1
+
+    HISTORY_ERROR='the backup inventory has an unsupported format'
+    $JQ -er --arg target "$S3_TARGET" '
+        .inventory | select(.version == 1 and (.records | type == "array") and (.targets | type == "object")) |
+        (.targets[$target].from_sequence // 0) as $cut |
+        (["target",$cut] | @tsv),
+        (.records[] | . as $row | .series as [$kind,$period,$names] |
+            (["record",$kind,$period,$row.planned,$row.path,($row.remote[$target].key // ""),
+                (($row.created_ns | tonumber) / 1000000000 | floor),$row.size,$row.sequence,
+                (if $kind == "database" then $names[0] else "" end)] | @tsv),
+            (if $kind == "combined" then $names[] | ["member",$row.path,.] | @tsv else empty end))' "$WORK/inventory"
+}
+
+# Check a single Linux process. Return 0 for the backup writer, 1 for a different or
+# finished process and 2 for an incomplete observation. Never print command lines.
+is_backup_process() {
+    process_dir=$1
+    [ -d "$process_dir" ] || return 1
+    $AWK '
+        $1 == "State:" { state = $2 }
+        $1 == "Uid:" { uid = $3 }
+        END {
+            if (state !~ /^[A-Za-z]$/ || uid !~ /^[0-9]+$/) exit 2
+            if (uid != 0 || state ~ /^[ZXx]$/) exit 1
+        }
+    ' "$process_dir/status" || return "$?"
+
+    # Bash must be executing this script with the managed configuration. Exclude
+    # shell commands that just mention its path, restore operations and other profiles.
+    $JQ -Rse --arg script "$BACKUP_SCRIPT" --arg config "$CONFIG_FILE" '
+        if endswith("\u0000") then split("\u0000") | .[1:-1] else [] end |
+        if .[0] == "--" then .[1:] else . end |
+        .[0] == $script and (.[1:] |
+            . == [] or . == ["-b"] or . == [$config] or
+            . == ["-b","-c",$config] or . == ["-c",$config,"-b"])
+    ' "$process_dir/cmdline" >/dev/null || {
+        [ "$?" -eq 1 ] && return 1
+        return 2
+    }
+    executable=$($STAT -Lc '%d:%i' -- "$process_dir/exe") || return 2
+    [ "$executable" = "$bash_identity" ]
+}
+
+# Print the live PID or idle and return nonzero for an incomplete inspection.
+# Verify the PID from the destination lock. Older local versions and writers
+# starting up have no lock, so look for the managed invocation directly.
+backup_process() {
+    [ -r /proc/1/status ] && [ -r /proc/self/status ] || return 1
+    bash_identity=$($STAT -Lc '%d:%i' -- /bin/bash) || return 1
+    lock="$BACKUP_DIR/.automysqlbackup.lock"
+    if [ -L "$lock" ] || [ -L "$lock/pid" ]; then
+        return 1
+    fi
+    if [ -f "$lock/pid" ]; then
+        pid=$($AWK 'NR == 1 && /^[1-9][0-9]*$/ { pid = $0 } END { if (NR == 1) print pid }' "$lock/pid") || return 1
+        if [ -n "$pid" ]; then
+            if is_backup_process "/proc/$pid"; then
+                printf '%s\n' "$pid"
+            elif [ "$?" -eq 1 ] || [ ! -d "/proc/$pid" ]; then
+                printf '%s\n' idle
+            else
+                return 1
+            fi
+            return 0
+        fi
+    fi
+
+    # Limit inspection to shell candidates. A process may disappear at any read.
+    for process_dir in /proc/[0-9]*; do
+        if ! IFS= read -r command_name < "$process_dir/comm"; then
+            [ ! -d "$process_dir" ] || return 1
+            continue
+        fi
+        case "$command_name" in
+            bash|automysqlbackup) ;;
+            *) continue ;;
+        esac
+        if is_backup_process "$process_dir"; then
+            printf '%s\n' "${process_dir##*/}"
+            return 0
+        elif [ "$?" -ne 1 ] && [ -d "$process_dir" ]; then
+            return 1
+        fi
+    done
+    printf '%s\n' idle
+}
+
+# Discard partial listings and preserve separate errors for each location and the inventory.
+inspect_storage() {
+    LOCAL_OK=0
+    S3_OK=0
+    S3_TARGET=''
+    S3_LOCATION=''
+    UNKNOWN_REASON="$DISCOVERY_ERROR"
+    if list_local > "$WORK/local" 2>/dev/null; then
+        LOCAL_OK=1
+    else
+        : > "$WORK/local"
+        inspection_error "cannot inspect the local backup directory $BACKUP_DIR"
+    fi
+    : > "$WORK/remote"
+    if [ "$S3_ENABLED" = yes ]; then
+        if list_s3 > "$WORK/remote" 2>/dev/null; then
+            S3_OK=1
+        else
+            : > "$WORK/remote"
+            inspection_error "S3 inspection failed: $S3_ERROR"
+        fi
+    fi
+    if ! read_history > "$WORK/history" 2>/dev/null; then
+        : > "$WORK/history"
+        inspection_error "$HISTORY_ERROR, inspect .state/inventory.json"
+    fi
+}
+
+# Validate the effective settings after command-line overrides.
+case "$DETAIL_LIMIT" in
+    ''|*[!0-9]*) die 'long-output detail limit must be a positive integer' ;;
+esac
+[ "$DETAIL_LIMIT" -gt 0 ] 2>/dev/null || die 'long-output detail limit must be a positive integer'
+case "$STATE_DIR" in
+    /*) ;;
+    *) die 'state directory must be an absolute path' ;;
+esac
+
+# Keep large listings, native client options and intermediate results private for this invocation.
+umask 077
+WORK=$($MKTEMP -d "${TMPDIR:-/tmp}/check-automysqlbackup.XXXXXXXX" 2>/dev/null) || die 'cannot create a private working directory'
+trap '$RM -rf -- "$WORK"' 0
+trap 'exit 3' HUP INT TERM
+
+# Parse the backup policy without printing native errors that can contain credentials.
+[ -f "$CONFIG_FILE" ] && [ -r "$CONFIG_FILE" ] || die "cannot read $CONFIG_FILE"
+read_config > "$WORK/rules" 2>/dev/null || die "invalid settings or unsupported shell expressions in $CONFIG_FILE"
+IFS= read -r BACKUP_DIR < "$WORK/root" || die 'backup directory is unavailable'
+case "$BACKUP_DIR" in
+    /|*/../*|*/..|*/./*|*/.) die 'invalid backup directory' ;;
+    /*) ;;
+    *) die 'backup directory must be absolute' ;;
+esac
+{
+    IFS= read -r RETENTION_MODE && IFS= read -r S3_ENABLED && IFS= read -r DRY_RUN
+} < "$WORK/mode" || die 'invalid storage configuration'
+case "$RETENTION_MODE/$S3_ENABLED/$DRY_RUN" in
+    days/yes/[01]|days/no/[01]|latest/yes/[01]|latest/no/[01]) ;;
+    *) die 'invalid retention, S3 or dry-run setting' ;;
+esac
+
+# Use a single clock reading for the due dates and retention boundaries.
+NOW=$($DATE +%s 2>/dev/null) || die 'cannot read the host clock'
+CONFIG_TIME=$($STAT -c %Y -- "$CONFIG_FILE" 2>/dev/null) || die 'cannot determine when the configuration took effect'
+[ "$CONFIG_TIME" -le "$NOW" ] || die 'backup configuration has a future modification time'
+TODAY=$($DATE -d "@$NOW" +%F 2>/dev/null) || die 'GNU date is required'
+
+# Keep explicit selections available when automatic discovery fails.
+: > "$WORK/first"
+: > "$WORK/discovered"
+DATABASE_OK=1
+if [ -f "$WORK/mysql-options" ]; then
+    if discover_databases 2>/dev/null; then
+        if ! remember_databases > "$WORK/first" 2>/dev/null; then
+            : > "$WORK/first"
+            inspection_error 'database discovery history requires a writable private agent directory with mode 0700'
+        fi
+    else
+        DATABASE_OK=0
+        : > "$WORK/discovered"
+        inspection_error "$DATABASE_ERROR"
+    fi
+fi
+
+DISCOVERY_ERROR="$UNKNOWN_REASON"
+
+# GNU date resolves each scheduled local time across daylight saving changes.
+# Include the newest yearly recovery point even when retention is shorter than a year.
+$AWK -F '\t' -v s3="$S3_ENABLED" -v now="$NOW" -v day="$TODAY" -v at="${RUN_AT:-00:00}" '
+    BEGIN { span = 370 }
+    $1 == "policy" {
+        if ($4 !~ /^[1-9][0-9]*$/ || (s3 == "yes" && $5 !~ /^[1-9][0-9]*$/)) exit 1
+        if ($4 + 0 > span) span = $4 + 0
+        if (s3 == "yes" && $5 + 0 > span) span = $5 + 0
+    }
+    END {
+        for (i = 0; i <= span + 2 && i <= int(now / 86400) + 1; i++) print day, at, i, "days ago"
+    }
+' "$WORK/rules" > "$WORK/dates" 2>/dev/null || die 'invalid retention days or unreadable schedule'
+$DATE -f "$WORK/dates" '+slot%t%F%t%u%t%d%t%m%t%Y%t%A%t%B%t%V%t%s' \
+    > "$WORK/calendar" 2>/dev/null || die 'cannot evaluate the local backup calendar'
+
+# A writer may finish between listing the local archives and listing S3. Repeat
+# once after a transition so the final decision uses the newly published files.
+SCHEDULED=$($AWK -F '\t' 'NR == 1 { print $10; exit }' "$WORK/calendar") || die 'cannot read the backup calendar'
+case "$SCHEDULED" in
+    ''|*[!0-9]*) die 'invalid scheduled backup time' ;;
+esac
+WRITER=idle
+if [ -n "$RUN_AT" ] && [ "$DRY_RUN" -eq 0 ] && [ "$NOW" -ge "$SCHEDULED" ]; then
+    WRITER=$(backup_process 2>/dev/null) || WRITER=unknown
+    for ATTEMPT in 1 2; do
+        inspect_storage
+        CURRENT_WRITER=$(backup_process 2>/dev/null) || CURRENT_WRITER=unknown
+        [ "$WRITER" = "$CURRENT_WRITER" ] && break
+        if [ "$ATTEMPT" -eq 2 ]; then
+            WRITER=unknown
+        else
+            WRITER="$CURRENT_WRITER"
+        fi
+    done
+else
+    inspect_storage
+fi
+
+# Join exact series and dates to observed sizes. Only a physical file or object can establish presence.
+$AWK -F '\t' -v now="$NOW" -v today="$TODAY" -v run_at="$RUN_AT" -v config_time="$CONFIG_TIME" \
+    -v local_ok="$LOCAL_OK" -v s3_ok="$S3_OK" -v database_ok="$DATABASE_OK" -v writer="$WRITER" \
+    -v mode="$RETENTION_MODE" -v dry_run="$DRY_RUN" -v counts="$WORK/counts" '
+    function month_days(month, year) {
+        if (month == 2) return 28 + (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0))
+        return (month == 4 || month == 6 || month == 9 || month == 11) ? 30 : 31
+    }
+
+    function valid_schedule(    yearly, month, day) {
+        if (schedule["weekly"] !~ /^[0-7]$/) return 0
+        if (schedule["monthly"] !~ /^[0-9][0-9]?$/ || schedule["monthly"] + 0 > 31) return 0
+        yearly = schedule["yearly"]
+        if (yearly == "0") return 1
+        if (yearly !~ /^[0-9][0-9]-[0-9][0-9]$/) return 0
+        month = substr(yearly, 1, 2) + 0
+        day = substr(yearly, 4, 2) + 0
+        return month >= 1 && month <= 12 && day >= 1 && day <= month_days(month, 2000)
+    }
+
+    # The service clamps a missing day (including February 29) to the end of the month.
+    function on_schedule(period, slot,    last, wanted) {
+        if (period == "daily") return 1
+        if (period == "weekly") return weekday[slot] == schedule[period] + 0
+        if (period == "yearly" && month[slot] != substr(schedule[period], 1, 2) + 0) return 0
+        wanted = (period == "monthly") ? schedule[period] + 0 : substr(schedule[period], 4, 2) + 0
+        last = month_days(month[slot], year[slot])
+        return month_day[slot] == (wanted > last ? last : wanted)
+    }
+
+    function earlier(a, b) { return (!a || (b && b < a)) ? b : a }
+    function group_for(period) { return (period == "monthly" || period == "yearly") ? "monthly" : "regular" }
+
+    function add_database(group, name) {
+        if ((name in excluded) || ((group, name) in omitted) || ((group, name) in selected)) return
+        selected[group, name] = 1
+        names[group, ++number[group]] = name
+    }
+
+    function add_series(period, kind, name, label,    id) {
+        id = period SUBSEP kind SUBSEP name
+        series[++total] = id
+        period_of[id] = period
+        description[id] = kind == "database" ? "database " name : label
+        database_name[id] = name
+    }
+
+    function select_series(period,    group, label, i, name) {
+        if (schedule[period] ~ /^0+$/) return
+        group = group_for(period)
+        for (i = 1; i <= number[group]; i++) {
+            name = names[group, i]
+            if (separate == "yes") add_series(period, "database", name, "")
+            else label = label (i == 1 ? "" : ", ") name
+        }
+        if (label != "") add_series(period, "combined", "", "combined databases [" label "]")
+        if (schema == "yes") add_series(period, "fullschema", "", "full schema")
+        if (status == "yes") add_series(period, "status", "", "database status")
+        if (period == "weekly" && local_files > 0) add_series(period, "backup_local_files", "", "local files archive")
+    }
+
+    function combined_matches(path, group,    i) {
+        if (members[path] != number[group]) return 0
+        for (i = 1; i <= number[group]; i++) {
+            if (!((path, names[group, i]) in included)) return 0
+        }
+        return 1
+    }
+
+    # Inventory metadata distinguishes renamed S3 keys and different selections in combined dumps.
+    function register_archive(path,    period, kind, name, id, key, destination, slot, birth) {
+        period = archive_period[path]
+        kind = kind_of[path]
+        name = database[path]
+        id = period SUBSEP kind SUBSEP name
+        key = id SUBSEP planned[path]
+        destination = object[path]
+        if (sequence[path] < cutoff && born[path] > prior_target) prior_target = born[path]
+        if (cutoff && sequence[path] >= cutoff) after_target = earlier(after_target, born[path])
+        if (destination != "" && destination != path) blocked["S3", path] = 1
+        if (!(id in period_of) || (kind == "combined" && !combined_matches(path, group_for(period)))) {
+            blocked["Local", path] = 1
+            blocked["S3", (destination != "" ? destination : path)] = 1
+            return
+        }
+
+        slot = date_index[planned[path]]
+        birth = slot ? epoch[slot] : born[path]
+        if (name != "") db_since[name] = earlier(db_since[name], birth)
+        since[id] = earlier(since[id], birth)
+        known["Local", path] = key
+        registered["Local", key] = 1
+        expected_size["Local", path] = bytes[path]
+        file_time["Local", key] = born[path]
+        if (destination != "") {
+            known["S3", destination] = key
+            registered["S3", key] = 1
+            expected_size["S3", destination] = bytes[path]
+            file_time["S3", key] = born[path]
+        }
+    }
+
+    # Match the entire path, date, tag and extension for archives without an inventory record.
+    function archive_key(location, path,    parts, part, period, kind, name, file, prefix, extension, stem, day, slot, id, key) {
+        parts = split(path, part, "/")
+        period = part[1]
+        file = part[parts]
+        if (period in schedule) {
+            if (parts == 3) {
+                kind = "database"
+                name = part[2]
+                prefix = period "_" name "_"
+            } else if (parts == 2) {
+                kind = "combined"
+                prefix = period "_all-databases_"
+            } else return ""
+            extension = "sql"
+        } else {
+            if (parts != 2 || period !~ /^(fullschema|status|backup_local_files)$/) return ""
+            kind = period
+            prefix = (kind == "backup_local_files" ? "bcf" : kind) "_"
+            if (index(file, prefix) != 1) return ""
+            split(substr(file, length(prefix) + 1), part, "_")
+            period = part[1]
+            prefix = prefix period "_"
+            extension = (kind == "status") ? "txt" : ((kind == "fullschema") ? "sql" : "tar")
+        }
+        if (index(file, prefix) != 1) return ""
+        stem = substr(file, length(prefix) + 1)
+        sub(/\.enc$/, "", stem)
+        sub(/\.(gz|bz2)$/, "", stem)
+        if (differential == "yes" && period == "daily" && stem ~ /\.diff$/) extension = "diff"
+        if (substr(stem, length(stem) - length(extension)) != "." extension) return ""
+        stem = substr(stem, 1, length(stem) - length(extension) - 1)
+
+        parts = split(stem, part, "_")
+        day = part[1]
+        slot = date_index[day]
+        if (!slot || parts < 3 || parts > 4) return ""
+        if (part[2] !~ /^[0-2][0-9]h[0-5][0-9]m$/ || substr(part[2], 1, 2) + 0 > 23) return ""
+        if (parts == 4 && !(length(part[4]) == 32 && part[4] ~ /^[0-9a-f]+$/) &&
+            !(differential == "yes" && period == "daily" && length(part[4]) == 8 && part[4] ~ /^[[:alnum:]]+$/)) return ""
+        if (period == "weekly") {
+            if (part[3] !~ /^[0-9][0-9]?$/ || part[3] + 0 != week[slot]) return ""
+        } else if (part[3] != tag[period, slot]) return ""
+
+        id = period SUBSEP kind SUBSEP name
+        key = id SUBSEP day
+        if (!(id in period_of) || ((location, key) in registered)) return ""
+        if (name != "") db_since[name] = earlier(db_since[name], epoch[slot])
+        if (location == "S3") remote_seen = earlier(remote_seen, epoch[slot])
+        since[id] = earlier(since[id], epoch[slot])
+        return key
+    }
+
+    function add_observation(location, path, size, modified,    key) {
+        if ((location, path) in blocked) return
+        if ((location, path) in known) key = known[location, path]
+        else key = archive_key(location, path)
+        if (key == "") return
+        seen[location, key] = 1
+        if (size == 0) defect[location, key] = "empty"
+        else if (((location, path) in expected_size) && expected_size[location, path] != size) defect[location, key] = "wrong size"
+        if (location == "Local" && modified > local_mtime[key]) {
+            local_mtime[key] = modified
+            file_time[location, key] = modified
+        }
+    }
+
+    # Keep one date in the primary diagnosis and group subsequent dates for each series.
+    function finding(level, location, id, label, day,    subject, group, key) {
+        subject = location " " period_of[id] " " description[id] " - " label ": "
+        if (!(level in primary)) {
+            primary[level] = subject day
+            return
+        }
+        group = level SUBSEP location SUBSEP id SUBSEP label
+        key = group SUBSEP int(dates_reported[group] / 8)
+        dates_reported[group]++
+        if (!(key in details)) {
+            order[level, ++findings[level]] = key
+            details[key] = subject day
+        } else details[key] = details[key] ", " day
+    }
+
+    function print_findings(level,    i) {
+        if (!(level in primary)) return
+        print level "\t" primary[level]
+        for (i = 1; i <= findings[level]; i++) print level "\t" details[order[level, i]]
+    }
+
+    function check_series(location, id,    period, group, name, start, i, day, key, exists, age_limit, created, latest, last_due) {
+        period = period_of[id]
+        group = group_for(period)
+        name = database_name[id]
+        start = config_time
+        if (name != "" && automatic[group]) start = first_seen[name] ? first_seen[name] : now
+        start = earlier(start, since[id])
+        if (name != "") start = earlier(start, db_since[name])
+        if (id == period SUBSEP "combined" SUBSEP "" && automatic[group]) start = earlier(combined_since[group], since[id])
+        last_due = epoch[1 + (run_at == "" || now < epoch[1])]
+        if (!dry_run && location == "Local" && period == "daily" && automatic[group] && name != "" &&
+            !db_since[name] && start > last_due && config_time <= last_due) {
+            if (running) finding("Pending", location, id, "awaiting first backup", today)
+            else finding("Warning", location, id, "first observed after the last scheduled run", today)
+        }
+
+        # Iterate from newest to oldest. The newest due recovery point survives age-based expiry.
+        age_limit = (location == "S3") ? remote_days[period] : local_days[period] + 1
+        for (i = 1; i <= days; i++) {
+            if (!on_schedule(period, i)) continue
+            day = dates[i]
+            key = id SUBSEP day
+            exists = ((location, key) in seen)
+            if (!exists) {
+                if (day == today && (run_at == "" || epoch[i] > now)) continue
+                if (!((location, key) in registered)) {
+                    if (dry_run || epoch[i] < start) continue
+                    if (location == "S3" && epoch[i] < remote_start) continue
+                }
+            }
+            created = file_time[location, key] ? file_time[location, key] : epoch[i]
+            if (latest && now - created >= age_limit * 86400) continue
+            latest = 1
+            checked[location]++
+            if ((location, key) in defect) {
+                invalid[location]++
+                finding("Critical", location, id, defect[location, key], day)
+            } else if (!exists) {
+                if (day == today && writer == "unknown") {
+                    finding("Uncertain", location, id, "cannot verify whether the backup is running", day)
+                } else if (day == today && running) {
+                    finding("Pending", location, id, "awaiting scheduled backup", day)
+                } else {
+                    missing[location]++
+                    finding("Critical", location, id, "missing", day)
+                }
+            }
+            if (location == "Local" && mode == "latest") break
+        }
+    }
+
+    # Read the policy, resolved database selections and calendar before the inventory and listings.
+    $1 == "policy" {
+        periods[++period_count] = $2
+        schedule[$2] = $3
+        local_days[$2] = $4 + 0
+        remote_days[$2] = $5 + 0
+    }
+    $1 == "options" {
+        separate = $2
+        schema = $3
+        status = $4
+        local_files = $5
+        differential = $6
+    }
+    $1 == "auto" { automatic[$2] = 1 }
+    $1 == "omit" { omitted[$2, $3] = 1 }
+    $1 == "database" && $2 == "exclude" { excluded[$3] = 1 }
+    $1 == "database" && $2 != "exclude" {
+        input_group[++inputs] = $2
+        input_name[inputs] = $3
+    }
+    $1 == "discovered" { discovered[++discoveries] = $2 }
+    $1 == "first" { first_seen[$2] = $3 + 0 }
+    $1 == "slot" {
+        dates[++days] = $2
+        date_index[$2] = days
+        weekday[days] = $3 + 0
+        month_day[days] = $4 + 0
+        month[days] = $5 + 0
+        year[days] = $6 + 0
+        tag["daily", days] = $7
+        tag["monthly", days] = $8
+        week[days] = $9 + 0
+        tag["yearly", days] = $6
+        epoch[days] = $10 + 0
+    }
+    $1 == "target" { cutoff = $2 + 0 }
+    $1 == "record" {
+        path = $5
+        records[++record_count] = path
+        kind_of[path] = $2
+        archive_period[path] = $3
+        planned[path] = $4
+        object[path] = $6
+        born[path] = $7 + 0
+        bytes[path] = $8 + 0
+        sequence[path] = $9 + 0
+        database[path] = $10
+    }
+    $1 == "member" {
+        included[$2, $3] = 1
+        members[$2]++
+        slot = date_index[planned[$2]]
+        db_since[$3] = earlier(db_since[$3], slot ? epoch[slot] : born[$2])
+    }
+    $1 == "file" {
+        locations[++file_count] = $2
+        paths[file_count] = $3
+        sizes[file_count] = $4 + 0
+        times[file_count] = $5 + 0
+    }
+
+    END {
+        if (!valid_schedule() || separate !~ /^(yes|no)$/ || schema !~ /^(yes|no)$/ ||
+            status !~ /^(yes|no)$/ || differential !~ /^(yes|no)$/) exit 1
+        if (differential == "yes" && local_days["daily"] < 21) local_days["daily"] = 21
+        running = (writer ~ /^[1-9][0-9]*$/)
+
+        for (i = 1; i <= inputs; i++) add_database(input_group[i], input_name[i])
+        for (i = 1; i <= discoveries; i++) {
+            if (automatic["regular"]) add_database("regular", discovered[i])
+            if (automatic["monthly"]) add_database("monthly", discovered[i])
+        }
+        if (database_ok && !number["regular"]) print "Unknown\tNo daily database selection could be established"
+        for (i = 1; i <= period_count; i++) select_series(periods[i])
+        for (i = 1; i <= record_count; i++) register_archive(records[i])
+
+        # Bound S3 history by the current target and combined dumps by the newest member.
+        remote_start = earlier(config_time, after_target)
+        if (prior_target > remote_start) remote_start = prior_target
+        for (i = 1; i <= file_count; i++) add_observation(locations[i], paths[i], sizes[i], times[i])
+        if (!cutoff) remote_start = earlier(remote_start, remote_seen)
+        for (i = 1; i <= 2; i++) {
+            group = (i == 1 ? "regular" : "monthly")
+            for (j = 1; j <= number[group]; j++) {
+                name = names[group, j]
+                birth = earlier(first_seen[name], db_since[name])
+                if (birth > combined_since[group]) combined_since[group] = birth
+            }
+            if (!combined_since[group]) combined_since[group] = config_time
+        }
+        for (i = 1; i <= total; i++) {
+            if (local_ok) check_series("Local", series[i])
+            if (s3_ok) check_series("S3", series[i])
+        }
+        print_findings("Critical")
+        print_findings("Uncertain")
+        print_findings("Warning")
+        print_findings("Pending")
+        printf "%d %d %d %d %d %d\n", checked["Local"], missing["Local"], invalid["Local"],
+            checked["S3"], missing["S3"], invalid["S3"] > counts
+    }
+' "$WORK/rules" "$WORK/discovered" "$WORK/first" "$WORK/calendar" "$WORK/history" "$WORK/local" "$WORK/remote" \
+    > "$WORK/findings" 2>/dev/null || die 'invalid backup schedule or archive inspection data'
+
+# Decide severity independently of the long-output limit. The first affected series leads each group.
+read -r LOCAL_CHECKED LOCAL_MISSING LOCAL_INVALID S3_CHECKED S3_MISSING S3_INVALID \
+    < "$WORK/counts" || die 'cannot read archive inspection results'
+CRITICAL_REASON=''
+WARNING_REASON=''
+PROCESS_UNCERTAIN=0
+PENDING_ARCHIVE=''
+while IFS="$TAB" read -r LEVEL MESSAGE; do
+    case "$LEVEL" in
+        Unknown)
+            inspection_error "$MESSAGE"
+            continue
+            ;;
+        Uncertain)
+            if [ "$PROCESS_UNCERTAIN" -eq 0 ]; then
+                PROCESS_UNCERTAIN=1
+                inspection_error "$MESSAGE"
+                monitor_section 'Other archives awaiting process verification'
+                continue
+            fi
+            ;;
+        Critical)
+            if [ -z "$CRITICAL_REASON" ]; then
+                CRITICAL_REASON="$MESSAGE"
+                monitor_section 'Additional archive failures'
+                continue
+            fi
+            ;;
+        Warning)
+            if [ -z "$WARNING_REASON" ]; then
+                WARNING_REASON="$MESSAGE"
+                monitor_section 'Awaiting backup'
+                [ -z "$CRITICAL_REASON$UNKNOWN_REASON" ] && continue
+            fi
+            ;;
+        Pending)
+            if [ -z "$PENDING_ARCHIVE" ]; then
+                PENDING_ARCHIVE="$MESSAGE"
+                monitor_section 'Backup in progress'
+            fi
+            ;;
+    esac
+
+    # The formatter needs one record beyond the limit to indicate truncation.
+    if [ "${#LONG_OUTPUT}" -le "$DETAIL_LIMIT" ]; then
+        monitor_item "$MESSAGE"
+    fi
+done < "$WORK/findings"
+
+# Dry-run mode suppresses publication regardless of the archive inspection result.
+if [ "$DRY_RUN" -eq 1 ]; then
+    if [ -n "$CRITICAL_REASON$UNKNOWN_REASON$WARNING_REASON" ]; then
+        monitor_section 'Backup configuration'
+        monitor_item 'Dry-run mode is enabled'
+    else
+        WARNING_REASON='The backup configuration is in dry-run mode'
+    fi
+fi
+
+# A storage listing can span the one-hour boundary. Measure delay from the
+# scheduled start, even when the actual process started later.
+if [ -n "$PENDING_ARCHIVE" ]; then
+    OBSERVED=$($DATE +%s 2>/dev/null) || OBSERVED=''
+    if ! [ "$OBSERVED" -ge "$NOW" ] 2>/dev/null; then
+        inspection_error 'cannot determine elapsed time since the scheduled backup'
+    elif [ "$((OBSERVED - SCHEDULED))" -ge 3600 ]; then
+        WARNING_REASON="Backup in progress, one hour past the $RUN_AT scheduled start. $PENDING_ARCHIVE"
+    fi
+fi
+
+# Retain a confirmed loss alongside any independent inspection failure.
+if [ -n "$CRITICAL_REASON" ]; then
+    STATE_CODE=2
+    SUMMARY="$CRITICAL_REASON"
+    ACTION='Inspect the backup service journal for the listed dates and verify the affected storage.'
+elif [ -n "$UNKNOWN_REASON" ]; then
+    STATE_CODE=3
+    SUMMARY="$UNKNOWN_REASON"
+    if [ "$PROCESS_UNCERTAIN" -eq 1 ]; then
+        ACTION='Check access to the host process table in /proc and verify the backup writer before retrying.'
+    else
+        ACTION='Check the reported prerequisite or access failure and repeat the inspection.'
+    fi
+elif [ -n "$WARNING_REASON" ]; then
+    STATE_CODE=1
+    SUMMARY="$WARNING_REASON"
+    if [ -n "$PENDING_ARCHIVE" ]; then
+        ACTION='Check the backup service journal for a stalled dump or upload.'
+    else
+        ACTION='Check the scheduled run and confirm that it publishes the expected archives.'
+    fi
+elif [ -n "$PENDING_ARCHIVE" ]; then
+    SUMMARY='Backup in progress'
+elif [ "$((LOCAL_CHECKED + S3_CHECKED))" -eq 0 ]; then
+    SUMMARY='No backups are due yet'
+elif [ "$S3_ENABLED" = yes ]; then
+    SUMMARY='Scheduled local and S3 backups are present'
+else
+    SUMMARY='Scheduled local backups are present'
+fi
+
+# Keep the diagnosis and follow-up visible even when the caller requests very little detail.
+monitor_section 'Storage'
+monitor_item "Local: $BACKUP_DIR"
+if [ -n "$S3_LOCATION" ]; then
+    monitor_item "S3: $S3_LOCATION"
+fi
+monitor_limit "$DETAIL_LIMIT"
+monitor_section 'Interpretation'
+monitor_item 'Each due recovery point needs a nonempty archive at its own storage location.'
+if [ -n "$PENDING_ARCHIVE" ]; then
+    monitor_item "The backup process is running. Pending archives raise a warning one hour after the $RUN_AT scheduled start."
+fi
+if [ "$STATE_CODE" -ne 0 ]; then
+    if [ "$STATE_CODE" -eq 2 ] && [ -n "$UNKNOWN_REASON" ]; then
+        SUMMARY="$SUMMARY; $UNKNOWN_REASON"
+    fi
+    monitor_prepend 'AutoMySQLBackup findings' "$SUMMARY" "$ACTION"
+    SUMMARY=$(monitor_text_limit "$SUMMARY" 240)
+fi
+
+# An unreadable location has unknown gauges. Leave S3 metrics out on local-only hosts.
+if [ "$LOCAL_OK" -eq 1 ]; then
+    PERFDATA="local_checked=$LOCAL_CHECKED local_missing=$LOCAL_MISSING local_invalid=$LOCAL_INVALID"
+else
+    PERFDATA='local_checked=U local_missing=U local_invalid=U'
+fi
+if [ "$S3_ENABLED" = yes ]; then
+    if [ "$S3_OK" -eq 1 ]; then
+        PERFDATA="$PERFDATA s3_checked=$S3_CHECKED s3_missing=$S3_MISSING s3_invalid=$S3_INVALID"
+    else
+        PERFDATA="$PERFDATA s3_checked=U s3_missing=U s3_invalid=U"
+    fi
+fi
+monitor_result "AutoMySQLBackup: $SUMMARY" "$PERFDATA"
+exit "$STATE_CODE"
