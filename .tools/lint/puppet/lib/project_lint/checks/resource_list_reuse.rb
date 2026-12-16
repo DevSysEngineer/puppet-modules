@@ -147,8 +147,8 @@ module ProjectLint
         def near_match?(left_names, right_names)
           common = (left_names & right_names).length
           threshold = lint_rules.overlap
-          common >= threshold.fetch('minimum_common_items') &&
-            common * 100 >= [left_names.length, right_names.length].max * threshold.fetch('minimum_overlap_percentage')
+          common >= threshold.fetch('common_items_minimum') &&
+            common * 100 >= [left_names.length, right_names.length].max * threshold.fetch('overlap_percentage_minimum')
         end
 
         def installer?(entry)
@@ -236,7 +236,11 @@ module ProjectLint
         end
 
         def base_name(group)
-          extensions(group).empty? ? 'required_packages' : 'packages'
+          extensions(group).empty? ? dependency_name(group) : 'packages'
+        end
+
+        def dependency_name(group)
+          Ast.local_variable_name(group.first[:scope], 'packages_required')
         end
 
         def plain_block?(parents)
@@ -247,7 +251,7 @@ module ProjectLint
         end
 
         def name_available?(name)
-          ast.nodes.none? do |node, _parents|
+          name && ast.nodes.none? do |node, _parents|
             (node.is_a?(Ast::M::VariableExpression) && node.expr.value.split('::').last == name) ||
               (node.is_a?(Ast::M::Parameter) && node.name == name)
           end
@@ -300,7 +304,7 @@ module ProjectLint
 
         def validate_group_names(group)
           raise PuppetLint::NoFix unless safe_group?(group) && name_available?(base_name(group))
-          raise PuppetLint::NoFix unless name_available?('required_packages')
+          raise PuppetLint::NoFix unless name_available?(dependency_name(group))
         end
 
         def declaration_tokens(group, call, indent)
@@ -311,7 +315,7 @@ module ProjectLint
         def declaration_text(group, indent)
           text = group.map { |entry| literal_tokens(entry) }.first.map(&:to_manifest).join
           declaration = "$#{base_name(group)} = [#{text}]"
-          raise PuppetLint::NoFix if text.include?("\n") || indent.length + declaration.length > line_width
+          raise PuppetLint::NoFix if text.include?("\n") || indent.length + declaration.length > line_width_maximum
 
           declaration
         end
@@ -355,7 +359,7 @@ module ProjectLint
         end
 
         def replacement_name(entry, group)
-          entry[:names].sort == group.first[:names].sort ? base_name(group) : 'required_packages'
+          entry[:names].sort == group.first[:names].sort ? base_name(group) : dependency_name(group)
         end
 
         def replace_list(entry, name, interior:)
@@ -374,16 +378,16 @@ module ProjectLint
           closing = anchor.next_code_token.next_token_of(:RPAREN)
           raise PuppetLint::NoFix unless closing&.next_token&.type == :NEWLINE
 
-          text = extension_text(extra, indent)
+          text = extension_text(extra, indent, dependency_name(group))
           raise PuppetLint::NoFix if exceeds_line_width?(text)
 
           [closing, lex(text)]
         end
 
-        def extension_text(extra, indent)
+        def extension_text(extra, indent, variable)
           names = extra.map { |name| "'#{name}'" }.join(', ')
           "\n\n#{indent}# Include the additional package prerequisites for these resources.\n" \
-            "#{indent}$required_packages = concat(\n#{indent}  $packages,\n#{indent}  [#{names}],\n#{indent})"
+            "#{indent}$#{variable} = concat(\n#{indent}  $packages,\n#{indent}  [#{names}],\n#{indent})"
         end
       end
 

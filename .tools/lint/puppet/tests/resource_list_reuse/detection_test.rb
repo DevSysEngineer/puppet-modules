@@ -34,20 +34,20 @@ class ResourceListReuseTest < Minitest::Test
   end
 
   def test_existing_variable_and_extensions_reuse_the_same_origin
-    [shared_pair, shared_pair.sub('Package[$required_packages]', "Package[$required_packages + ['delta']]"),
-     shared_pair.sub('Package[$required_packages]', "Package[concat($required_packages, ['delta'])]")].each do |code|
+    [shared_pair, shared_pair.sub('Package[$packages_required]', "Package[$packages_required + ['delta']]"),
+     shared_pair.sub('Package[$packages_required]', "Package[concat($packages_required, ['delta'])]")].each do |code|
       assert_clean_passes code
     end
-    code = shared_pair.sub('  # Order', "  $extended = concat($required_packages, ['delta'])\n\n  # Order")
-    assert_clean_passes code.sub('Package[$required_packages]', 'Package[$extended]')
+    code = shared_pair.sub('  # Order', "  $extended = concat($packages_required, ['delta'])\n\n  # Order")
+    assert_clean_passes code.sub('Package[$packages_required]', 'Package[$extended]')
   end
 
   def test_a_different_variable_name_is_accepted
-    assert_clean_passes shared_pair.gsub('required_packages', 'context_tools')
+    assert_clean_passes shared_pair.gsub('packages_required', 'context_tools')
   end
 
   def test_redeclaring_the_literal_behind_a_variable_is_reported
-    code = shared_pair.sub('Package[$required_packages]', "Package['alpha', 'beta', 'gamma']")
+    code = shared_pair.sub('Package[$packages_required]', "Package['alpha', 'beta', 'gamma']")
     assert_preserved code, [:warning], review: true
     code = pair.sub('  # Install', "  $dependencies = ['alpha', 'beta', 'gamma']\n\n  # Install")
     assert_preserved code.sub("Package['alpha', 'beta', 'gamma']", 'Package[$dependencies]'), [:warning], review: true

@@ -179,7 +179,7 @@ module ProjectLint
 
       def replacement_exceeds_maximum?
         @messages.any? { |message| message.include?('maximum') } &&
-          @replacement&.any? { |line| @row[:indent].length + 2 + line.length > line_width }
+          @replacement&.any? { |line| @row[:indent].length + 2 + line.length > line_width_maximum }
       end
 
       def finalize_replacement
@@ -192,7 +192,8 @@ module ProjectLint
         def inspect_length
           @width = manifest_lines[@row[:line] - 1].length
           @atoms = prose_atoms(@content)
-          @row[:exception] = @width > line_width && unbreakable_row? && !%w[summary example].include?(@current_tag)
+          @row[:exception] = @width > line_width_maximum && unbreakable_row? &&
+                             !%w[summary example].include?(@current_tag)
           message = width_message
           return unless message
 
@@ -203,20 +204,20 @@ module ProjectLint
         def unbreakable_row?
           return literal_example?(@content, @row[:indent].length + 4) if @example
 
-          @atoms&.any? { |atom| @row[:indent].length + 2 + @prefix.length + atom.length > line_width }
+          @atoms&.any? { |atom| @row[:indent].length + 2 + @prefix.length + atom.length > line_width_maximum }
         end
 
         def width_message
-          ignored = PuppetLint::Data.ignore_overrides.fetch(:"#{line_width}chars", {}).key?(@row[:line])
-          if @width > line_width && !(@row[:exception] && ignored)
-            "Puppet Strings documentation exceeds the maximum #{line_width}-character line length"
+          ignored = PuppetLint::Data.ignore_overrides.fetch(:"#{line_width_maximum}chars", {}).key?(@row[:line])
+          if @width > line_width_maximum && !(@row[:exception] && ignored)
+            "Puppet Strings documentation exceeds the maximum #{line_width_maximum}-character line length"
           elsif preferred_width_problem?
-            "Puppet Strings documentation exceeds the preferred #{documentation_width}-character line width"
+            "Puppet Strings documentation exceeds the preferred #{documentation_width_preferred}-character line width"
           end
         end
 
         def preferred_width_problem?
-          @width > documentation_width && !@row[:exception] && !@example && !(@atoms && @atoms.length == 1)
+          @width > documentation_width_preferred && !@row[:exception] && !@example && !(@atoms && @atoms.length == 1)
         end
 
         def wrapping_message
@@ -228,7 +229,7 @@ module ProjectLint
         end
 
         def wrap_long_row
-          return unless @width > documentation_width && wrapping_allowed?
+          return unless @width > documentation_width_preferred && wrapping_allowed?
 
           if @current_tag == 'param'
             wrap_parameter
@@ -269,7 +270,7 @@ module ProjectLint
         end
 
         def inspect_suppression_pair(opening, closing)
-          return unless opening && suppression_controls(opening).include?("lint:ignore:#{line_width}chars")
+          return unless opening && suppression_controls(opening).include?("lint:ignore:#{line_width_maximum}chars")
 
           affected = ((opening.line + 1)...closing.line).filter_map { |line| @rows_by_line[line] }
           return unless affected.any? { |row| normal_prose?(row) }
@@ -288,14 +289,14 @@ module ProjectLint
         end
 
         def removable_suppression?(opening, closing, affected)
-          opening.value.strip == "lint:ignore:#{line_width}chars" && closing.value.strip == 'lint:endignore' &&
+          opening.value.strip == "lint:ignore:#{line_width_maximum}chars" && closing.value.strip == 'lint:endignore' &&
             affected.length == closing.line - opening.line - 1 &&
             affected.none? { |row| row[:exception] || control?(row[:text]) }
         end
 
         def suppression_message(removable)
-          message = "Do not disable the #{line_width}-character rule for normal Puppet Strings documentation; " \
-                    'wrap the documentation instead'
+          message = "Do not disable the #{line_width_maximum}-character rule for normal Puppet Strings " \
+                    'documentation; wrap the documentation instead'
           unless removable
             message += ' [review] Narrow the suppression manually, preserving literal values and other checks'
           end

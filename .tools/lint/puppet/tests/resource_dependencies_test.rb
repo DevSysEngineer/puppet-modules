@@ -24,11 +24,11 @@ class ResourceDependenciesTest < Minitest::Test
   end
 
   def expected
-    code = input('$backup_required_packages').sub('[Package[$backup_required_packages]]',
-                                                  'Package[$backup_required_packages]')
+    code = input('$backup_packages_required').sub('[Package[$backup_packages_required]]',
+                                                  'Package[$backup_packages_required]')
     code.sub('  # Register', <<~PUPPET.lines.map { |line| line.strip.empty? ? line : "  #{line}" }.join.chomp)
       # Prepare resource titles before constructing dependencies.
-      $backup_required_packages = concat(
+      $backup_packages_required = concat(
         $backup_packages,
         ['server'],
       )
@@ -39,6 +39,24 @@ class ResourceDependenciesTest < Minitest::Test
 
   def test_extracts_known_package_names_and_unwraps_reference_before_combining_other_dependencies
     assert_fix input, expected, RULE, :project_resource_references
+  end
+
+  def test_literal_titles_get_a_subject_and_respect_existing_names
+    source = input("concat(['alpha'], ['server'])")
+    result = expected.gsub('$backup_packages_required', '$titles_required')
+                     .sub('    $backup_packages,', "    ['alpha'],")
+    assert_fix source, result, RULE, :project_resource_references
+
+    collision = source.sub('class example {', 'class example (Array $titles_required = []) {')
+    assert_preserved collision, [:warning], review: true
+  end
+
+  def test_dependency_name_respects_the_enclosing_scope
+    source = input.sub('class example', 'class example::backup_packages')
+    result = expected.sub('class example', 'class example::backup_packages')
+                     .gsub('$backup_packages_required', '$required')
+    assert_fix source, result, RULE, :project_resource_references, :project_variable_prefix
+    assert_preserved source.sub(' {', ' (Array $required = []) {'), [:warning], review: true
   end
 
   def test_keeps_known_non_package_references_in_the_outer_concat
@@ -77,7 +95,7 @@ class ResourceDependenciesTest < Minitest::Test
   end
 
   def test_colliding_variable_names_are_preserved
-    code = input.sub('class example {', 'class example (Array $backup_required_packages = []) {')
+    code = input.sub('class example {', 'class example (Array $backup_packages_required = []) {')
     assert_preserved code, [:warning], review: true
   end
 
@@ -87,7 +105,6 @@ class ResourceDependenciesTest < Minitest::Test
                     .sub('stdlib::ensure_packages($config_files)', '$unused = $config_files')
                     .gsub("'alpha'", "'/etc/example/alpha.conf'").gsub("'server'", "'/etc/example/extra.conf'")
       after = expected.gsub('Package[', "#{type}[").gsub('backup_packages', 'config_files')
-                      .gsub('backup_required_packages', 'config_required_files')
                       .sub('stdlib::ensure_packages($config_files)', '$unused = $config_files')
                       .gsub("'alpha'", "'/etc/example/alpha.conf'").gsub("'server'", "'/etc/example/extra.conf'")
       assert_fix before, after, RULE, :project_resource_references

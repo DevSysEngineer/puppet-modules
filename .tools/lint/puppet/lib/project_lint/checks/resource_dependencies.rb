@@ -32,16 +32,13 @@ module ProjectLint
              .group_by { |entry| [entry[:block]&.object_id, entry[:expression]] }.values
         end
 
-        def variable_name(expression)
-          variable = ast.references(expression).find { |name| !name.include?('::') }
-          return 'required_titles' unless variable
-
-          stem, suffix = variable.match(/\A(?:(.*)_)?([^_]+)\z/).captures
-          [stem, 'required', suffix].compact.join('_')
+        def variable_name(entry)
+          variable = ast.references(entry[:expression]).find { |name| !name.include?('::') }
+          Ast.local_variable_name(ast.scope_of(entry[:parents]), "#{variable || 'titles'}_required")
         end
 
         def available_name?(name)
-          !@reserved.include?(name) && ast.nodes.none? do |node, _parents|
+          name && !@reserved.include?(name) && ast.nodes.none? do |node, _parents|
             (node.is_a?(Ast::M::VariableExpression) && node.expr.value.split('::').last == name) ||
               (node.is_a?(Ast::M::Parameter) && node.name == name)
           end
@@ -176,7 +173,7 @@ module ProjectLint
       end
 
       def prepare_edit(group)
-        name = variable_name(group.first[:expression])
+        name = variable_name(group.first)
         edit = { group: group, name: name, safe: available_name?(name) && safe_group?(group) }
         edit[:safe] = fixable?(edit)
         @reserved << name if edit[:safe]

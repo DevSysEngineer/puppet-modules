@@ -34,7 +34,7 @@ module ProjectLint
           missing_options_message(resource, parents)
         elsif !apt_options?(attrs['install_options'])
           '[review] Verify effective APT installation options and any concrete package requirement ' \
-            "for #{disabled_options.join(' or ')}"
+            "for #{options_disabled.join(' or ')}"
         end
       end
 
@@ -42,13 +42,13 @@ module ProjectLint
         if indirect_attributes?(resource, parents)
           '[review] Resolve inherited or overridden APT package attributes in a catalog'
         else
-          "APT package installation must disable #{disabled_options.join(' and ')} " \
+          "APT package installation must disable #{options_disabled.join(' and ')} " \
             'or have a tested central package exception'
         end
       end
 
-      def disabled_options
-        lint_rules.apt.fetch('required_install_options').map { |option| option.delete_prefix('--no-install-') }
+      def options_disabled
+        lint_rules.apt.fetch('install_options_required').map { |option| option.delete_prefix('--no-install-') }
       end
     end
     PuppetLint.new_check(:project_packages) { include Packages }

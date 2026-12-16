@@ -9,10 +9,10 @@ class PackageListExtensionsTest < Minitest::Test
   include ResourceListReuseSupport
 
   def extended_pair(extra)
-    shared_pair.gsub('required_packages', 'packages').sub('Package[$packages]', 'Package[$required_packages]').sub(
+    shared_pair.gsub('packages_required', 'packages').sub('Package[$packages]', 'Package[$packages_required]').sub(
       '  # Order', <<~PUPPET.lines.map { |line| line.strip.empty? ? line : "  #{line}" }.join.chomp
         # Include the additional package prerequisites for these resources.
-        $required_packages = concat(
+        $packages_required = concat(
           $packages,
           [#{extra}],
         )
@@ -33,8 +33,8 @@ class PackageListExtensionsTest < Minitest::Test
     before = pair("['alpha', 'beta', 'gamma']", "'alpha', 'beta', 'gamma', 'server'")
     before = before.sub('require => Package[', 'require => concat([Package[').sub("'server'],",
                                                                                   "'server']], $admin_require),")
-    expected = extended_pair("'server'").sub('require => Package[$required_packages],',
-                                             'require => concat(Package[$required_packages], $admin_require),')
+    expected = extended_pair("'server'").sub('require => Package[$packages_required],',
+                                             'require => concat(Package[$packages_required], $admin_require),')
     assert_fix before, expected, RULE, :project_resource_references
   end
 
@@ -45,11 +45,19 @@ class PackageListExtensionsTest < Minitest::Test
     assert_fix before, expected
   end
 
+  def test_package_scope_keeps_the_base_and_extension_distinct
+    before = pair("['alpha', 'beta', 'gamma']", "'alpha', 'beta', 'gamma', 'server'")
+    source = before.sub('class example', 'class example::packages')
+    result = extended_pair("'server'").sub('class example', 'class example::packages')
+                                      .gsub('$packages_required', '$required')
+    assert_fix source, result, RULE, :project_variable_prefix
+  end
+
   def test_multiple_different_extensions_and_name_collisions_require_review
     before = pair("['alpha', 'beta', 'gamma']", "'alpha', 'beta', 'gamma', 'server'")
     ambiguous = before.sub("\n}", "\n  notify { 'other': require => Package['alpha', 'beta', 'gamma', 'other'] }\n}")
     assert_preserved ambiguous, [:warning], review: true
-    %w[packages required_packages].each do |name|
+    %w[packages packages_required].each do |name|
       code = before.sub('class example {', "class example (Array $#{name} = []) {")
       assert_preserved code, [:warning], review: true
     end

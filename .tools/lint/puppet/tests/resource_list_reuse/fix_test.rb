@@ -13,6 +13,13 @@ class ResourceListReuseFixTest < Minitest::Test
     assert_fix pair("['alpha', 'beta', 'gamma']", "'gamma', 'alpha', 'beta'"), shared_pair, count: 1
   end
 
+  def test_package_scope_produces_a_stable_local_name
+    source = pair.sub('class example', 'class example::packages')
+    result = shared_pair.sub('class example', 'class example::packages').gsub('$packages_required', '$required')
+    assert_fix source, result, RULE, :project_variable_prefix
+    assert_preserved source.sub(' {', ' (Array $required = []) {'), [:warning], review: true
+  end
+
   def test_legacy_installers_are_normalized_when_reusing_their_package_list
     %w[ensure_packages ::ensure_packages ::stdlib::ensure_packages].each do |name|
       assert_fix pair.sub('stdlib::ensure_packages', name), shared_pair, count: 1
@@ -25,17 +32,17 @@ class ResourceListReuseFixTest < Minitest::Test
       code = code.sub("\n}", "\n  notify { '#{attribute}': #{attribute} => Package['alpha', 'beta', 'gamma'] }\n}")
     end
     expected = code.sub('  stdlib::ensure_packages(',
-                        "  $required_packages = ['alpha', 'beta', 'gamma']\n\n  stdlib::ensure_packages(")
+                        "  $packages_required = ['alpha', 'beta', 'gamma']\n\n  stdlib::ensure_packages(")
     expected = expected.sub("stdlib::ensure_packages(['alpha', 'beta', 'gamma']",
-                            'stdlib::ensure_packages($required_packages')
-                       .gsub("Package['alpha', 'beta', 'gamma']", 'Package[$required_packages]')
+                            'stdlib::ensure_packages($packages_required')
+                       .gsub("Package['alpha', 'beta', 'gamma']", 'Package[$packages_required]')
     assert_fix code, expected, count: 1
   end
 
   def test_existing_variable_collision_is_not_overwritten
-    code = pair.sub('class example {', 'class example (Array $required_packages = []) {')
+    code = pair.sub('class example {', 'class example (Array $packages_required = []) {')
     assert_preserved code, [:warning], review: true
-    code = pair.sub('  # Install', "  $existing = $example::required_packages\n  # Install")
+    code = pair.sub('  # Install', "  $existing = $example::packages_required\n  # Install")
     assert_preserved code, [:warning], review: true
   end
 

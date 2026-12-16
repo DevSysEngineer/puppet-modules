@@ -9,7 +9,7 @@ module ProjectLint
     # Restrict real lint controls while allowing ordinary prose mentioning directives.
     module Suppressions
       def check
-        allowed = Rules.load.suppressions
+        allowed = Rules.load.suppressions_allowed
         tokens.each do |token|
           next unless %i[COMMENT MLCOMMENT SLASH_COMMENT].include?(token.type)
           next unless token.value.strip.match?(/\Alint:(?:ignore|endignore)\b/)

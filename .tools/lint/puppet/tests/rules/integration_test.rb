@@ -16,7 +16,7 @@ class RulesIntegrationTest < Minitest::Test
         - resource: profile::target
           variable: profile::agent
           parameter: engine
-          disabled_value: disabled
+          value_disabled: disabled
     shell:
       sources:
         extensions: [task]
@@ -32,7 +32,7 @@ class RulesIntegrationTest < Minitest::Test
     end
   end
 
-  def test_backend_decisions_keep_their_own_disabled_value_and_target
+  def test_backend_decisions_keep_their_own_target_and_value_for_disabling_monitoring
     code = "if $profile::agent == 'none' { profile::target { 'demo': } }"
     project do
       assert_includes findings(code).first[:message], "engine 'disabled'"

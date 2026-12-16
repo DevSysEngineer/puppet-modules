@@ -21,7 +21,7 @@ module ProjectLint
         analysis.evaluate(ast.program.body)
         analysis.warnings.sort_by { |node| [node.line, node.pos] }.each do |node|
           issue(node, "Delegate backend selection to #{backend.fetch('resource')}; callers may only distinguish " \
-                      "#{backend.fetch('parameter')} '#{backend.fetch('disabled_value')}' from enabled monitoring")
+                      "#{backend.fetch('parameter')} '#{backend.fetch('value_disabled')}' from enabled monitoring")
         end
       end
     end

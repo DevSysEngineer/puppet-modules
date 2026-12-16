@@ -17,9 +17,9 @@ module ProjectLint
     end
 
     def apt_options?(node)
-      required = lint_rules.apt.fetch('required_install_options')
+      options_required = lint_rules.apt.fetch('install_options_required')
       values = literal(node)
-      return (required - values.last(required.length)).empty? if values.is_a?(Array)
+      return (options_required - values.last(options_required.length)).empty? if values.is_a?(Array)
       return false unless node.is_a?(Ast::M::CallNamedFunctionExpression) && node.functor_expr.value == 'concat'
 
       # Concat retains trailing duplicates, so caller flags cannot move the final policy earlier.

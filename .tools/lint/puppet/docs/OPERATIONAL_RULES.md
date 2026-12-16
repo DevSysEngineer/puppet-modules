@@ -278,7 +278,7 @@ Strings vanaf puppet://, inclusief bronarrays en prefixen vóór interpolatie.
 
 **Detectiegrenzen**
 
-`project_puppet_urls` toetst de mount aan [`puppet_urls.allowed_mounts`](../README.md#gedeelde-lintregels-aanvullen). De native check blijft specifiek op `modules/` gericht.
+`project_puppet_urls` toetst de mount aan [`puppet_urls.mounts_allowed`](../README.md#gedeelde-lintregels-aanvullen). De native check blijft specifiek op `modules/` gericht.
 
 Dynamische vervolgpaths worden niet berekend. De checks bewijzen geen bestandsinhoud, servermount of toegangsrechten.
 
@@ -385,7 +385,7 @@ Package-resources voor APT/aptitude-installaties, inclusief zichtbare lokale def
 
 **Detectiegrenzen**
 
-De [centrale APT-instellingen](../README.md#gedeelde-lintregels-aanvullen) bepalen de providers (`packages.apt.providers`) en de vereiste afsluitende opties (`packages.apt.required_install_options`). Afnemers kunnen geen pakketuitzondering registreren.
+De [centrale APT-instellingen](../README.md#gedeelde-lintregels-aanvullen) bepalen de providers (`packages.apt.providers`) en de vereiste afsluitende opties (`packages.apt.install_options_required`). Afnemers kunnen geen pakketuitzondering registreren.
 
 De check inspecteert package-resources, geen effectieve stdlib::ensure_packages-aanroepen. Onopgeloste provider, overerving, overrides en niet-herkende samengestelde opties geven reviewvarianten. Bij een letterlijke lijst controleert de implementatie de aanwezigheid van beide vereiste flags in de laatste twee posities, zonder hun onderlinge volgorde af te dwingen.
 

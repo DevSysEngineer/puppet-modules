@@ -6,21 +6,21 @@ monitoring:
     - resource: basic_settings::monitoring::custom
       variable: basic_settings::monitoring::package
       parameter: package
-      disabled_value: none
+      value_disabled: none
 modules:
   vendored: [concat, debconf, stdlib]
 packages:
   apt:
     providers: [apt, aptitude]
-    required_install_options: [--no-install-recommends, --no-install-suggests]
+    install_options_required: [--no-install-recommends, --no-install-suggests]
 puppet_urls:
-  allowed_mounts: [modules, files]
+  mounts_allowed: [modules, files]
 layout:
-  maximum_line_width: 140
-  preferred_documentation_width: 120
-  compact_array_width: 60
+  line_width_maximum: 140
+  documentation_width_preferred: 120
+  array_width_compact: 60
 repeated_identifier:
-  generic_words:
+  words_generic:
     - 'true'
     - 'false'
     - undef
@@ -58,8 +58,8 @@ repeated_identifier:
     - done
     - esac
 resource_list_reuse:
-  minimum_common_items: 3
-  minimum_overlap_percentage: 80
+  common_items_minimum: 3
+  overlap_percentage_minimum: 80
 command_packages:
   bash: bash
   cmp: diffutils
@@ -75,8 +75,8 @@ shell:
     directories: [files, templates]
     prefixes: [check_, _]
     interpreters: [sh, bash, dash, ksh]
-    excluded_directories: [fixtures]
-  forbidden_interpreters:
+    directories_excluded: [fixtures]
+  interpreters_forbidden:
     - python
     - pythonw
     - pypy
@@ -96,8 +96,8 @@ shell:
     - pwsh
     - powershell
     - bun
-  forbidden_extensions: [py, pl, rb, js, lua, php]
+  extensions_forbidden: [py, pl, rb, js, lua, php]
   exceptions:
-    require_reason: true
-    require_function_scope: true
+    reason_required: true
+    function_scope_required: true
     approved: []

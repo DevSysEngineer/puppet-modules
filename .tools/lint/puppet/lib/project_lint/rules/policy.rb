@@ -12,8 +12,8 @@ module ProjectLint
         def central_policy
           suppressions
           name_list('modules', 'vendored')
-          name_list('puppet_urls', 'allowed_mounts')
-          name_list('repeated_identifier', 'generic_words')
+          name_list('puppet_urls', 'mounts_allowed')
+          name_list('repeated_identifier', 'words_generic')
           apt
           layout
           overlap
@@ -27,27 +27,27 @@ module ProjectLint
         def apt
           fields(@data['packages'], ['apt'], 'packages')
           settings = @data.dig('packages', 'apt')
-          fields(settings, %w[providers required_install_options], 'packages.apt')
+          fields(settings, %w[providers install_options_required], 'packages.apt')
           names(settings['providers'], [], 'packages.apt.providers', IDENTIFIER)
-          names(settings['required_install_options'], [], 'packages.apt.required_install_options', OPTION)
+          names(settings['install_options_required'], [], 'packages.apt.install_options_required', OPTION)
         end
 
         def layout
           settings = @data['layout']
-          widths = %w[preferred_documentation_width compact_array_width]
-          fields(settings, ['maximum_line_width', *widths], 'layout')
-          maximum = integer(settings, 'maximum_line_width')
+          widths = %w[documentation_width_preferred array_width_compact]
+          fields(settings, ['line_width_maximum', *widths], 'layout')
+          maximum = integer(settings, 'line_width_maximum')
           widths.each { |field| integer(settings, field, maximum) }
           return if @data.dig('suppressions', 'allowed').include?("#{maximum}chars")
 
-          raise Error, 'maximum_line_width must match the native length suppression'
+          raise Error, 'line_width_maximum must match the native length suppression'
         end
 
         def overlap
           settings = @data['resource_list_reuse']
-          fields(settings, %w[minimum_common_items minimum_overlap_percentage], 'resource_list_reuse')
-          integer(settings, 'minimum_common_items')
-          integer(settings, 'minimum_overlap_percentage', 100)
+          fields(settings, %w[common_items_minimum overlap_percentage_minimum], 'resource_list_reuse')
+          integer(settings, 'common_items_minimum')
+          integer(settings, 'overlap_percentage_minimum', 100)
         end
       end
     end

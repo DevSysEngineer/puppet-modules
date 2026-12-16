@@ -9,7 +9,7 @@ module ProjectLint
     # Implements the project_puppet_urls check through the native Puppet-lint contract.
     module PuppetUrls
       def check
-        mounts = Rules.load.mounts
+        mounts = Rules.load.mounts_allowed
         allowed = %r{\Apuppet://[^/]*/#{Regexp.union(mounts)}/}
         message = "puppet:// URL must use a #{mounts.join('/ or ')}/ mount"
         tokens.each do |token|

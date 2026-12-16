@@ -9,7 +9,7 @@ module ProjectLint
     attr_reader :providers
 
     def initialize(ast)
-      @providers = Rules.load.packages
+      @providers = Rules.load.command_packages
       @values = ResourceValues.new(ast)
     end
 

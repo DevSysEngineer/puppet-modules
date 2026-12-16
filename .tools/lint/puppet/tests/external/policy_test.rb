@@ -22,7 +22,7 @@ class ExternalPolicyTest < Minitest::Test
       version: 1
       monitoring:
         backends:
-          - {resource: site::check, variable: site::agent, parameter: agent, disabled_value: inactive}
+          - {resource: site::check, variable: site::agent, parameter: agent, value_disabled: inactive}
     YAML
     assert_monitoring_settings
     assert_consumer_monitoring
@@ -43,7 +43,7 @@ class ExternalPolicyTest < Minitest::Test
   end
 
   def test_project_cannot_broaden_mounts_even_during_fix
-    write('.project-lint.yaml', "version: 1\npuppet_urls: {allowed_mounts: [archive]}\n")
+    write('.project-lint.yaml', "version: 1\npuppet_urls: {mounts_allowed: [archive]}\n")
     code = "$values = [1] + [2]\n"
     write('manifests/site.pp', code)
     lint('--fix', 'manifests')
@@ -104,16 +104,16 @@ class ExternalPolicyTest < Minitest::Test
     path = installed_policy_path
     policy = YAML.safe_load_file(path)
     policy['packages']['apt']['providers'] << 'synthetic'
-    policy['packages']['apt']['required_install_options'] << '--no-install-extra'
+    policy['packages']['apt']['install_options_required'] << '--no-install-extra'
     update_defaults(policy)
     File.write(path, policy.to_yaml)
   end
 
   def update_defaults(policy)
-    policy['puppet_urls']['allowed_mounts'] << 'archive'
-    policy['layout'].merge!('compact_array_width' => 10, 'preferred_documentation_width' => 50)
-    policy['repeated_identifier']['generic_words'] << 'demo-worker'
+    policy['puppet_urls']['mounts_allowed'] << 'archive'
+    policy['layout'].merge!('array_width_compact' => 10, 'documentation_width_preferred' => 50)
+    policy['repeated_identifier']['words_generic'] << 'demo-worker'
     policy['modules']['vendored'] << 'synthetic'
-    policy['resource_list_reuse'] = { 'minimum_common_items' => 2, 'minimum_overlap_percentage' => 60 }
+    policy['resource_list_reuse'] = { 'common_items_minimum' => 2, 'overlap_percentage_minimum' => 60 }
   end
 end

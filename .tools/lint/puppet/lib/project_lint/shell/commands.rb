@@ -8,8 +8,8 @@ module ProjectLint
       DISCOVERY = %r{\A(\w+)=\$\(command -v ([\w.+-]+)(?: 2>/dev/null)?\)(?: \|\| die '[^']*')?\z}.freeze
 
       def initialize(rules)
-        @language = Rules.interpreter_pattern(rules.interpreters)
-        @extensions = Regexp.union(rules.extensions)
+        @language = Rules.interpreter_pattern(rules.interpreters_forbidden)
+        @extensions = Regexp.union(rules.extensions_forbidden)
         @command = command_pattern
         @aliases = {}
         @discoveries = {}

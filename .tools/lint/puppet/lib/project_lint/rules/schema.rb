@@ -44,9 +44,9 @@ module ProjectLint
       end
 
       def shell(settings)
-        fields(settings, %w[forbidden_interpreters forbidden_extensions exceptions sources], 'shell')
+        fields(settings, %w[interpreters_forbidden extensions_forbidden exceptions sources], 'shell')
         sources(settings['sources']) if settings.key?('sources')
-        %w[forbidden_interpreters forbidden_extensions].each do |field|
+        %w[interpreters_forbidden extensions_forbidden].each do |field|
           names(settings[field], original(field), field) if settings.key?(field)
         end
         exceptions(settings['exceptions']) if settings.key?('exceptions')
@@ -57,7 +57,7 @@ module ProjectLint
       end
 
       def exceptions(settings)
-        flags = %w[require_reason require_function_scope]
+        flags = %w[reason_required function_scope_required]
         fields(settings, @base ? ['approved'] : ['approved', *flags], 'shell.exceptions')
         unless @base || flags.all? { |flag| settings[flag] == true }
           raise Error, 'shell exceptions must require a reason and a function'
@@ -81,7 +81,7 @@ module ProjectLint
       end
 
       def interpreter_pattern
-        programs = original('forbidden_interpreters') + @data.dig('shell', 'forbidden_interpreters').to_a
+        programs = original('interpreters_forbidden') + @data.dig('shell', 'interpreters_forbidden').to_a
         Rules.interpreter_pattern(programs)
       end
 

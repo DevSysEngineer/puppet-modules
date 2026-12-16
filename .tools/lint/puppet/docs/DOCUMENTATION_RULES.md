@@ -1335,7 +1335,7 @@ Puppet Strings direct boven classes en defined types; de opmaakcheck betrekt ook
 
 **Detectiegrenzen**
 
-De check en de automatische correctie gebruiken de [centrale breedtes](../README.md#gedeelde-lintregels-aanvullen) uit `layout.preferred_documentation_width` en `layout.maximum_line_width`.
+De check en de automatische correctie gebruiken de [centrale breedtes](../README.md#gedeelde-lintregels-aanvullen) uit `layout.documentation_width_preferred` en `layout.line_width_maximum`.
 
 Voorbeeldcode wordt pas boven 140 tekens gemeld. Een ondeelbaar element tussen 120 en 140 blijft intact. Gewone tekst, summaries, voorbeeldtitels, Markdownstructuur en letterlijke waarden krijgen verschillende fixbehandeling.
 

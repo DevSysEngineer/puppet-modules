@@ -8,13 +8,13 @@ module ProjectLint
         @extensions = settings.fetch('extensions').map { |name| ".#{name}" }
         @directories = settings.fetch('directories')
         @prefixes = settings.fetch('prefixes')
-        @excluded = settings.fetch('excluded_directories')
+        @directories_excluded = settings.fetch('directories_excluded')
         interpreters = Regexp.union(settings.fetch('interpreters'))
         @shebang = %r{\A\#!\s*(?:\S*/)?(?:env\s+)?#{interpreters}(?!\w)}
       end
 
       def include?(file, path)
-        return false if @excluded.any? { |name| path.include?("/#{name}/") }
+        return false if @directories_excluded.any? { |name| path.include?("/#{name}/") }
         return true if path.end_with?(*@extensions)
 
         parts = path.split('/')

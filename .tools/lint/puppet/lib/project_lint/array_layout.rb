@@ -151,7 +151,7 @@ module ProjectLint
       return :compact if plan[:node].values.empty?
       return :complex unless plan[:node].values.all? { |node| simple?(node) }
 
-      compact.length <= @array_width ? :compact : :width
+      compact.length <= @array_width_compact ? :compact : :width
     end
 
     def protect_regions(ignored)
@@ -279,7 +279,7 @@ module ProjectLint
     def diagnostic_message(plan)
       reason = plan[:reason]
       reason = :boundaries if !plan[:compact] && @parts[plan[:first]].line != @parts[plan[:last]].line
-      message = format(MESSAGES.fetch(reason), array: @array_width, line: line_width)
+      message = format(MESSAGES.fetch(reason), array: @array_width_compact, line: line_width_maximum)
       plan[:blocked] ? "#{message}; manual correction required [review]" : message
     end
 
@@ -345,7 +345,7 @@ module ProjectLint
     attr_reader :arrays, :replacements
 
     def initialize(tree, parts, ignored)
-      @array_width = lint_rules.layout.fetch('compact_array_width')
+      @array_width_compact = lint_rules.layout.fetch('array_width_compact')
       prepare_source(parts)
       collect_arrays(tree)
       protect_regions(ignored)
@@ -366,7 +366,7 @@ module ProjectLint
 
     def overflowing_candidate
       @lines.each_with_index do |line, index|
-        next if line.length <= line_width
+        next if line.length <= line_width_maximum
 
         first = @placements.select { |_opening, number| number == index }.keys.max
         return @starts.fetch(first) if first

@@ -6,7 +6,7 @@ require_relative '../test_helper'
 class RulesSettingsTest < Minitest::Test
   RULES = ProjectLint::Rules
   BACKEND = { 'resource' => 'example::check', 'variable' => 'example::agent',
-              'parameter' => 'engine', 'disabled_value' => 'disabled' }.freeze
+              'parameter' => 'engine', 'value_disabled' => 'disabled' }.freeze
 
   def setup
     @base = File.read(RULES::BASE)
@@ -24,7 +24,7 @@ class RulesSettingsTest < Minitest::Test
         assert_raises(RULES::Error, section) { extend_rules(section => value) }
       end
     end
-    assert_raises(RULES::Error) { sources('excluded_directories' => ['deploy']) }
+    assert_raises(RULES::Error) { sources('directories_excluded' => ['deploy']) }
     assert_raises(RULES::Error) { sources('unknown' => []) }
   end
 
@@ -51,7 +51,7 @@ class RulesSettingsTest < Minitest::Test
 
   def test_conflicting_or_incomplete_backend_is_rejected
     first = @defaults.backends.first
-    [nil, false, {}, [first], [first.merge('disabled_value' => 'other')], [BACKEND, BACKEND],
+    [nil, false, {}, [first], [first.merge('value_disabled' => 'other')], [BACKEND, BACKEND],
      [BACKEND.merge('extra' => 'x')], [BACKEND.except('parameter')]].each do |list|
       assert_raises(RULES::Error) { extend_rules('monitoring' => { 'backends' => list }) }
     end
@@ -71,10 +71,10 @@ class RulesSettingsTest < Minitest::Test
   end
 
   def invalid_values
-    { %w[layout maximum_line_width] => 141, %w[layout preferred_documentation_width] => 141,
-      %w[layout compact_array_width] => 0, %w[modules vendored] => [false],
-      %w[resource_list_reuse minimum_common_items] => 1.5, %w[resource_list_reuse minimum_overlap_percentage] => 101,
-      %w[packages apt required_install_options] => ['-'], %w[packages apt providers] => [],
-      %w[puppet_urls allowed_mounts] => ['.*'], %w[repeated_identifier generic_words] => [true] }
+    { %w[layout line_width_maximum] => 141, %w[layout documentation_width_preferred] => 141,
+      %w[layout array_width_compact] => 0, %w[modules vendored] => [false],
+      %w[resource_list_reuse common_items_minimum] => 1.5, %w[resource_list_reuse overlap_percentage_minimum] => 101,
+      %w[packages apt install_options_required] => ['-'], %w[packages apt providers] => [],
+      %w[puppet_urls mounts_allowed] => ['.*'], %w[repeated_identifier words_generic] => [true] }
   end
 end

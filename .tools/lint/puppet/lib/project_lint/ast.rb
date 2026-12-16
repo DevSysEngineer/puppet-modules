@@ -31,6 +31,18 @@ module ProjectLint
       names.map { |part| "#{part}_" }.sort_by { |prefix| -prefix.length }
     end
 
+    # New variables must be valid after removing redundant prefixes, before checking for collisions.
+    def self.local_variable_name(owner, candidate)
+      prefixes = variable_prefixes(owner)
+      name = candidate
+      while (prefix = prefixes.find { |part| name.start_with?(part) })
+        name = name.delete_prefix(prefix)
+      end
+      return name if name == candidate
+
+      name if Puppet::Pops::Patterns::VAR_NAME.match?(name) && !reserved_variable_name?(name)
+    end
+
     def self.reserved_variable_name?(name)
       %w[name title facts trusted server_facts environment module_name caller_module_name].include?(name) || Puppet::Type.metaparam?(name.to_sym)
     end

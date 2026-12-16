@@ -19,7 +19,7 @@ module ProjectLint
     end
 
     def allowed_module?(name)
-      @explicit || !lint_rules.vendored.include?(name)
+      @explicit || !lint_rules.modules_vendored.include?(name)
     end
 
     def first_module_root(name)

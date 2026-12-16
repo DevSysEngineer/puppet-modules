@@ -12,10 +12,10 @@ class ExternalRulesTest < Minitest::Test
     defaults = JSON.parse(@output)
     assert_nil defaults['project']
     assert_empty defaults.dig('effective', 'shell', 'exceptions', 'approved')
-    write('.project-lint.yaml', "version: 1\nshell: {forbidden_interpreters: [custom]}\n")
+    write('.project-lint.yaml', "version: 1\nshell: {interpreters_forbidden: [custom]}\n")
     run_success('bundle', 'exec', 'project-lint', '--show-effective-config')
-    assert_equal defaults.dig('effective', 'shell', 'forbidden_interpreters') + ['custom'],
-                 JSON.parse(@output).dig('effective', 'shell', 'forbidden_interpreters')
+    assert_equal defaults.dig('effective', 'shell', 'interpreters_forbidden') + ['custom'],
+                 JSON.parse(@output).dig('effective', 'shell', 'interpreters_forbidden')
     check_shell
   end
 

@@ -716,7 +716,7 @@ Alle letterlijke Puppet-arrays in eigen code en voorbeelden, inclusief toekennin
 
 **Detectiegrenzen**
 
-Analyse en correctie gebruiken [`layout.compact_array_width` en `layout.maximum_line_width`](../README.md#gedeelde-lintregels-aanvullen) voor de compacte array en de hele regel.
+Analyse en correctie gebruiken [`layout.array_width_compact` en `layout.line_width_maximum`](../README.md#gedeelde-lintregels-aanvullen) voor de compacte array en de hele regel.
 
 Datatypeparameters, resource-referencehaken en indexeringen zijn geen arrayliterals. De volledige bron van een geïnterpoleerde string is één ondoorzichtig element: arrays binnen die interpolatie worden niet afzonderlijk opgemaakt. De eenvoudige AST-vormen zijn `LiteralString`, `ConcatenatedString`, `LiteralInteger`, `LiteralFloat`, `LiteralBoolean`, `LiteralUndef`, `VariableExpression` en `QualifiedName`, plus `UnaryMinusExpression` met rechtstreeks een numerieke literal. De parserstructuur, niet de geschreven tokennaam, bepaalt de categorie.
 
@@ -2641,7 +2641,7 @@ Resourcetitels, resource references en letterlijke tekst in expressies binnen to
 
 **Detectiegrenzen**
 
-De uitgesloten generieke woorden staan centraal in [`repeated_identifier.generic_words`](../README.md#gedeelde-lintregels-aanvullen).
+De uitgesloten generieke woorden staan centraal in [`repeated_identifier.words_generic`](../README.md#gedeelde-lintregels-aanvullen).
 
 De vergelijking is hoofdlettergevoelig. Letters en cijfers vormen één woord. Een losse letter levert te weinig informatie om een gedeelde naam af te leiden. Een afzonderlijk toegekende naam, een vergelijkingswaarde en een pakketnaam blijven als geheel herkenbaar. Dit geldt ook voor pakketnamen in lijsten die via lokale variabelen en `concat` naar een pakketdeclaratie, reference of installatieaanroep gaan. Classnamen, gekwalificeerde Puppet-symbolen, vaste modulebronnen, systeemcommando’s onder de standaard bin- en sbin-paden, template- en lookupsleutels, commandonamen, optieflags en shellvariabelen in letterlijke tekst verwijzen naar eigen interfaces. Een identifier als commandoargument blijft herkenbaar. Ze leveren geen bewijs dat een fragment dezelfde lokale naam aanduidt. Samengestelde namen worden afgeleid uit naam- of padtekst. Een zelfstandig gevonden identifier kan ook in een gewoon tekstbericht worden herkend. Shellblokwoorden zoals `fi` en `done` begrenzen instructies. De check slaat deze woorden en generieke waarden zoals `true`, `false`, `simple`, `native` en `undef` over. Hashsleutels, datatypeargumenten, parameterdefaults, commentaar, heredocs en de expressies binnen interpolaties leveren geen bewijs voor herhaling.
 
@@ -3221,7 +3221,7 @@ Resourcedeclaraties, references en stdlib::ensure_packages met minstens twee ver
 
 **Detectiegrenzen**
 
-Voor gedeeltelijke overlap gelden beide [centrale grenzen](../README.md#gedeelde-lintregels-aanvullen) uit `resource_list_reuse`. `minimum_common_items` bepaalt het aantal gedeelde titels en `minimum_overlap_percentage` het vereiste aandeel in elk van beide sets.
+Voor gedeeltelijke overlap gelden beide [centrale grenzen](../README.md#gedeelde-lintregels-aanvullen) uit `resource_list_reuse`. `common_items_minimum` bepaalt het aantal gedeelde titels en `overlap_percentage_minimum` het vereiste aandeel in elk van beide sets.
 
 Gelijke sets, volledige uitbreidingen en overlap vanaf drie namen en 80% aan beide kanten worden onderscheiden. Onbekende expressies, parameterdefaults, andere functies en lambdascopes blijven buiten vergelijking.
 
@@ -3297,14 +3297,14 @@ stdlib::ensure_packages($feature_packages, {
 })
 
 # Include an additional package managed by the consuming deployment.
-$feature_required_packages = concat(
+$feature_packages_required = concat(
   $feature_packages,
   ['curl'],
 )
 
 # Order the consumer after its package prerequisites.
 notify { 'feature-ready':
-  require => Package[$feature_required_packages],
+  require => Package[$feature_packages_required],
 }
 ```
 
@@ -3316,9 +3316,9 @@ Tussen een declaratielijst of `stdlib::ensure_packages()` en een afzonderlijke r
 
 De analyse volgt eerdere, eenduidige lokale toekenningen, aliassen, `concat(...)`, arrayoptelling en letterlijke lijsten in selectors en `if`-expressies. Verwijzingen naar dezelfde bronlijst tellen als hergebruik. Statisch zichtbare namen naast dynamische waarden kunnen een reviewmelding opleveren; onbekende expressies worden niet uitgevoerd. Parameterdefaults, onopgeloste variabelen, andere functieaanroepen en afzonderlijke lambdascopes blijven buiten deze vergelijking. Bij references in gewone waarden en relatieketens volgt alleen een melding: de autofix beperkt zich tot `require`, `before`, `notify` en `subscribe` op resources.
 
-De analyse blijft ook oude globale functieaanroepen herkennen; een veilige autofix genereert uitsluitend `stdlib::ensure_packages()`. De hergebruik-autofix beperkt zich tot één rechtstreeks aangeroepen, letterlijke `stdlib::ensure_packages()`-lijst met passende package-dependencies in hetzelfde uitvoerblok, na de installatieaanroep. Er mag geen tweede installatielijst in die scope zijn. De namen moeten uniek zijn en bestaan uit letters, cijfers, `+`, `_`, `.`, `:` of `-`, beginnend met een letter of cijfer. Bij exacte herhaling zet de fix de lijst direct vóór de aanroep in `$required_packages` en vervangt alle passende references; `concat()` is dan niet nodig. Bij declaraties of alleen references beoordeel je de extractie handmatig, met behoud van hun eigen attributen en levenscyclus.
+De analyse blijft ook oude globale functieaanroepen herkennen; een veilige autofix genereert uitsluitend `stdlib::ensure_packages()`. De hergebruik-autofix beperkt zich tot één rechtstreeks aangeroepen, letterlijke `stdlib::ensure_packages()`-lijst met passende package-dependencies in hetzelfde uitvoerblok, na de installatieaanroep. Er mag geen tweede installatielijst in die scope zijn. De namen moeten uniek zijn en bestaan uit letters, cijfers, `+`, `_`, `.`, `:` of `-`, beginnend met een letter of cijfer. Bij exacte herhaling zet de fix de lijst direct vóór de aanroep in `$packages_required` en vervangt alle passende references; `concat()` is dan niet nodig. Bij declaraties of alleen references beoordeel je de extractie handmatig, met behoud van hun eigen attributen en levenscyclus.
 
-Een duidelijke uitbreiding mag eveneens worden gecorrigeerd: de installatie gebruikt dan `$packages` en na de aanroep volgt `$required_packages = concat($packages, ['extra'])`, verdeeld over meerdere regels. Iedere dependency bevat de volledige basislijst; er mag maximaal één verschillende uitbreidingsset zijn. Resources die alleen de basis nodig hebben gebruiken `$packages`. Overige resources en dependencyvariabelen blijven buiten `Package[...]`. Naamconflicten, ook met gekwalificeerde variabelen of parameters, verhinderen autofix; kies bij handmatige correctie contextnamen.
+Een duidelijke uitbreiding mag eveneens worden gecorrigeerd: de installatie gebruikt dan `$packages` en na de aanroep volgt `$packages_required = concat($packages, ['extra'])`, verdeeld over meerdere regels. Iedere dependency bevat de volledige basislijst; er mag maximaal één verschillende uitbreidingsset zijn. Resources die alleen de basis nodig hebben gebruiken `$packages`. Overige resources en dependencyvariabelen blijven buiten `Package[...]`. Naamconflicten, ook met gekwalificeerde variabelen of parameters, verhinderen autofix; kies bij handmatige correctie contextnamen.
 
 Bestaande lijstvariabelen met opnieuw uitgeschreven literals, gedeeltelijke overlap, meerdere verschillende uitbreidingen, conditionele waarden, gebruikte functieresultaten, overerving en complexe expressies krijgen geen hergebruik-autofix. Dat geldt ook voor commentaar in de te vervangen lijsten, lintmarkeringen binnen het wijzigingsbereik, een installatielijst over meerdere regels of een nieuwe declaratie langer dan 140 tekens. Commentaar buiten de lijsten blijft behouden; ontbreekt een toelichting boven de installatie, dan voegt de fix een feitelijke toelichting bij de gedeelde variabele toe. Bij twijfel blijft de hele groep staan met `[review]`.
 
@@ -3406,7 +3406,7 @@ Voor dit fragment wordt uitsluitend `project_resource_dependencies` gecontroleer
 <!-- lint-example: project_resource_dependencies clean -->
 ```puppet
 # Include the application package alongside the prepared backup tools.
-$backup_required_packages = concat(
+$backup_packages_required = concat(
   $backup_packages,
   ['backup-server'],
 )
@@ -3414,7 +3414,7 @@ $backup_required_packages = concat(
 # Combine package references with the separately prepared resource dependencies.
 notify { 'backup-ready':
   require => concat(
-    Package[$backup_required_packages],
+    Package[$backup_packages_required],
     $backup_other_require,
   ),
 }
@@ -3422,7 +3422,9 @@ notify { 'backup-ready':
 
 `$backup_packages` bevat hier package-namen; `$backup_other_require` bevat andere resource references. Geef die laatste variabele nooit door als resourcetitel. Bij exact dezelfde packages volstaat `Package[$backup_packages]`; voeg geen `concat()` toe als er niets samen te voegen is. De [referencecheck](#resource-references) verwijdert aantoonbaar overbodige wrappers in dependency-concats, met behoud van de vereiste array als eerste argument.
 
-`project_resource_dependencies` meldt `concat(...)` binnen resource references, zoals `Package[concat(...)]` of `File[concat(...)]`, ook binnen een buitenste dependency-concat. De check kan de binnenste expressie vóór de omringende resource of toekenning in een tussenvariabele plaatsen. Hij behoudt de volgorde van de concatargumenten en laat andere references op hun plaats. De naam volgt een bestaande lokale naam: `$backup_packages` levert `$backup_required_packages` op en `$configuration_files` levert `$configuration_required_files` op. Zonder bronvariabele gebruikt de fix `$required_titles`. Identieke expressies in hetzelfde blok delen die voorbereiding.
+`project_resource_dependencies` meldt `concat(...)` binnen resource references, zoals `Package[concat(...)]` of `File[concat(...)]`, ook binnen een buitenste dependency-concat. De check kan de binnenste expressie vóór de omringende resource of toekenning in een tussenvariabele plaatsen. Hij behoudt de volgorde van de concatargumenten en laat andere references op hun plaats. De fix plaatst `_required` achter de volledige naam van de eerste lokale bronvariabele. Zo wordt `$backup_packages` de basis voor `$backup_packages_required` en `$configuration_files` voor `$configuration_files_required`. Zonder lokale bronvariabele gebruikt de fix `$titles_required`. Identieke expressies in hetzelfde blok delen die voorbereiding.
+
+Bij deze fix en bij [hergebruik van resourcelijsten](#resourcelijsten-hergebruiken) laat de linter [overbodige scopeprefixen](#overbodige-scopeprefix-uit-variabelenamen-weglaten) weg. In `example::packages` heet een nieuwe `$packages_required` daarom `$required`. De linter controleert of de uiteindelijke naam geldig en vrij is voordat hij de code aanpast.
 
 Deze autofix vereist aantoonbaar vaste titels als strings via literals, eerdere eenduidige lokale toekenningen of `concat()`. Onbekende variabelen, parameterdefaults, conditionele waarden, resource references tussen de titels, naamconflicten, commentaar of lintmarkeringen in het wijzigingsbereik krijgen uitsluitend een reviewmelding. De fix verplaatst geen onzekere expressie buiten haar voorwaarde. Meerregelige argumenten en uitvoer buiten de regelbreedte worden eveneens handmatig beoordeeld. Reeds voorbereide titelvariabelen en gewone `concat()`-aanroepen blijven toegestaan.
 

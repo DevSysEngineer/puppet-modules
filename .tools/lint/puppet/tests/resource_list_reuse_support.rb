@@ -19,8 +19,8 @@ module ResourceListReuseSupport
   end
 
   def shared_pair
-    pair('$required_packages', '$required_packages').sub(
-      '  stdlib::ensure_packages(', "  $required_packages = ['alpha', 'beta', 'gamma']\n\n  stdlib::ensure_packages("
+    pair('$packages_required', '$packages_required').sub(
+      '  stdlib::ensure_packages(', "  $packages_required = ['alpha', 'beta', 'gamma']\n\n  stdlib::ensure_packages("
     )
   end
 

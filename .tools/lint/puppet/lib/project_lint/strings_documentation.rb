@@ -7,8 +7,8 @@ module ProjectLint
   module StringsDocumentation
     include Rules::Access
 
-    def documentation_width
-      lint_rules.layout.fetch('preferred_documentation_width')
+    def documentation_width_preferred
+      lint_rules.layout.fetch('documentation_width_preferred')
     end
 
     # Read comment blocks after earlier fixes have inserted or moved tokens.
@@ -139,13 +139,13 @@ module ProjectLint
     end
 
     def wrappable_atoms?(atoms, prefix_width)
-      atoms&.none? { |atom| prefix_width + atom.length > line_width }
+      atoms&.none? { |atom| prefix_width + atom.length > line_width_maximum }
     end
 
     def wrap_atoms(atoms, prefix_width)
       lines = []
       atoms.each do |atom|
-        if lines.empty? || prefix_width + lines.last.length + 1 + atom.length > documentation_width
+        if lines.empty? || prefix_width + lines.last.length + 1 + atom.length > documentation_width_preferred
           lines << atom.dup
         else
           lines[-1] << ' ' << atom
@@ -160,7 +160,7 @@ module ProjectLint
 
     def literal_example?(text, prefix_width)
       PuppetLint::Lexer.new.tokenise(text).any? do |token|
-        %i[SSTRING STRING].include?(token.type) && prefix_width + token.to_manifest.length > line_width
+        %i[SSTRING STRING].include?(token.type) && prefix_width + token.to_manifest.length > line_width_maximum
       end
     rescue PuppetLint::LexerError
       false

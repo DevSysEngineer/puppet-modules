@@ -18,17 +18,18 @@ module ProjectLint
         @lint_rules ||= Rules.load
       end
 
-      def line_width
-        lint_rules.layout.fetch('maximum_line_width')
+      def line_width_maximum
+        lint_rules.layout.fetch('line_width_maximum')
       end
 
       def exceeds_line_width?(text)
-        text.lines.any? { |line| line.chomp.length > line_width }
+        text.lines.any? { |line| line.chomp.length > line_width_maximum }
       end
     end
 
-    attr_reader :packages, :suppressions, :interpreters, :extensions, :approvals, :inputs, :effective,
-                :backends, :vendored, :apt, :mounts, :layout, :generic_words, :overlap, :shell_sources
+    attr_reader :inputs, :effective, :command_packages, :suppressions_allowed, :backends, :modules_vendored, :apt,
+                :mounts_allowed, :layout, :words_generic, :overlap, :shell_sources,
+                :interpreters_forbidden, :extensions_forbidden, :approvals
 
     # Native checks run per manifest. Reuse an immutable snapshot only while both inputs are unchanged.
     def self.load(root = Dir.pwd)
@@ -82,21 +83,21 @@ module ProjectLint
     end
 
     def read_puppet
-      @packages = @effective.fetch('command_packages')
-      @suppressions = (@effective.dig('suppressions', 'allowed') - [SHELL_RULE]).freeze
+      @command_packages = @effective.fetch('command_packages')
+      @suppressions_allowed = (@effective.dig('suppressions', 'allowed') - [SHELL_RULE]).freeze
       @backends = @effective.dig('monitoring', 'backends')
-      @vendored = @effective.dig('modules', 'vendored')
+      @modules_vendored = @effective.dig('modules', 'vendored')
       @apt = @effective.dig('packages', 'apt')
-      @mounts = @effective.dig('puppet_urls', 'allowed_mounts')
+      @mounts_allowed = @effective.dig('puppet_urls', 'mounts_allowed')
       @layout = @effective.fetch('layout')
-      @generic_words = @effective.dig('repeated_identifier', 'generic_words')
+      @words_generic = @effective.dig('repeated_identifier', 'words_generic')
       @overlap = @effective.fetch('resource_list_reuse')
     end
 
     def read_shell
       @shell_sources = @effective.dig('shell', 'sources')
-      @interpreters = @effective.dig('shell', 'forbidden_interpreters')
-      @extensions = @effective.dig('shell', 'forbidden_extensions')
+      @interpreters_forbidden = @effective.dig('shell', 'interpreters_forbidden')
+      @extensions_forbidden = @effective.dig('shell', 'extensions_forbidden')
       @approvals = @effective.dig('shell', 'exceptions', 'approved')
     end
   end

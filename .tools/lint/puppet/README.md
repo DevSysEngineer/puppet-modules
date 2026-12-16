@@ -383,26 +383,26 @@ Gebruik één YAML-document met `version: 1`. Het [schema](lib/project_lint/rule
 | `shell.sources.extensions` | Extra bestandsextensies zonder voorlooppunt, ook samengesteld zoals `task.erb`. |
 | `shell.sources.directories` en `shell.sources.prefixes` | Extra mapnamen en bestandsvoorvoegsels. De selectie combineert elke mapnaam met elk voorvoegsel, inclusief de basiswaarden. |
 | `shell.sources.interpreters` | Extra programmanamen voor herkenning van een shellshebang. Dit geeft geen toestemming om die programma’s vanuit shellcode aan te roepen. |
-| `shell.forbidden_interpreters` | Extra programmanamen in kleine letters. De controle herkent ook versienummers zoals in `python3.11`. |
-| `shell.forbidden_extensions` | Extra extensies van rechtstreeks aangeroepen scripts, zonder voorlooppunt. |
+| `shell.interpreters_forbidden` | Extra programmanamen in kleine letters. De controle herkent ook versienummers zoals in `python3.11`. |
+| `shell.extensions_forbidden` | Extra extensies van rechtstreeks aangeroepen scripts, zonder voorlooppunt. |
 | `shell.exceptions.approved` | Eén registratie per relatief bestandspad en functie met exacte interpreter en reden. Volg eerst de [goedkeuringsprocedure](docs/OPERATIONAL_RULES.md#interpreter-en-shellcompatibiliteit). |
 
 De lader voegt lijsten samen en accepteert uitsluitend nieuwe commandosleutels en resourcetypen. Lege aanvullingen wissen niets. Gebruik voor `shell.sources` letterlijke namen zonder paden of jokertekens. Begin met een letter, cijfer of underscore. Daarna zijn ook punten, plustekens en koppeltekens toegestaan.
 
-Vul per backend alle vier de velden uit het voorbeeld in. Schrijf `resource` en `variable` met minstens twee naamdelen gescheiden door `::`, zonder `$`. Begin elk deel met een kleine letter en gebruik verder kleine letters, cijfers en underscores. Voor `parameter` is ook een underscore als eerste teken toegestaan. Schrijf `disabled_value` als een letterlijke naam volgens dezelfde tekenregels als bij `shell.sources`. Zet YAML-waarden zoals `'off'` tussen aanhalingstekens. De check volgt de variabele en parameter per backend afzonderlijk, ook via wrappers.
+Vul per backend alle vier de velden uit het voorbeeld in. Schrijf `resource` en `variable` met minstens twee naamdelen gescheiden door `::`, zonder `$`. Begin elk deel met een kleine letter en gebruik verder kleine letters, cijfers en underscores. Voor `parameter` is ook een underscore als eerste teken toegestaan. Schrijf `value_disabled` als een letterlijke naam volgens dezelfde tekenregels als bij `shell.sources`. Zet YAML-waarden zoals `'off'` tussen aanhalingstekens. De check volgt de variabele en parameter per backend afzonderlijk, ook via wrappers.
 
 De volgende instellingen zijn voor alle afnemers van dezelfde gemversie gelijk.
 
 | Centrale sleutels | Betekenis |
 | --- | --- |
 | `modules.vendored` | Overgeslagen modules bij het [impliciete modulepad](#aanroepen-van-modules-controleren). |
-| `packages.apt.providers` en `packages.apt.required_install_options` | Herkende APT-providers en vereiste afsluitende opties. De [procedure voor een pakketuitzondering](docs/OPERATIONAL_RULES.md#apt-opties-expliciet-afsluiten) blijft gelden. |
-| `puppet_urls.allowed_mounts` | Toegestane mounts voor `project_puppet_urls`. De native controle houdt haar eigen bereik. |
-| `layout.maximum_line_width`, `layout.preferred_documentation_width` en `layout.compact_array_width` | Positieve aantallen tekens. De twee laatste grenzen mogen de eerste niet overschrijden. De maximumlengte moet aansluiten op de actieve native check en de gelijknamige suppressie, nu `140chars`. |
-| `repeated_identifier.generic_words` | Generieke woorden die buiten de vergelijking van herhaalde namen vallen. |
-| `resource_list_reuse.minimum_common_items` en `resource_list_reuse.minimum_overlap_percentage` | Positief geheel aantal gedeelde titels en minimaal percentage van beide lijsten, van 1 tot en met 100, voor gedeeltelijke overlap. |
-| `shell.sources.excluded_directories` | Uitgesloten mappen bij de [shellcontrole](#shellcode-controleren). |
-| `suppressions.allowed`, `shell.exceptions.require_reason` en `shell.exceptions.require_function_scope` | Toegestane suppressies en de verplichte motivering en functieafbakening voor shelluitzonderingen. |
+| `packages.apt.providers` en `packages.apt.install_options_required` | Herkende APT-providers en vereiste afsluitende opties. De [procedure voor een pakketuitzondering](docs/OPERATIONAL_RULES.md#apt-opties-expliciet-afsluiten) blijft gelden. |
+| `puppet_urls.mounts_allowed` | Toegestane mounts voor `project_puppet_urls`. De native controle houdt haar eigen bereik. |
+| `layout.line_width_maximum`, `layout.documentation_width_preferred` en `layout.array_width_compact` | Positieve aantallen tekens. De twee laatste grenzen mogen de eerste niet overschrijden. De maximumlengte moet aansluiten op de actieve native check en de gelijknamige suppressie, nu `140chars`. |
+| `repeated_identifier.words_generic` | Generieke woorden die buiten de vergelijking van herhaalde namen vallen. |
+| `resource_list_reuse.common_items_minimum` en `resource_list_reuse.overlap_percentage_minimum` | Positief geheel aantal gedeelde titels en minimaal percentage van beide lijsten, van 1 tot en met 100, voor gedeeltelijke overlap. |
+| `shell.sources.directories_excluded` | Uitgesloten mappen bij de [shellcontrole](#shellcode-controleren). |
+| `suppressions.allowed`, `shell.exceptions.reason_required` en `shell.exceptions.function_scope_required` | Toegestane suppressies en de verplichte motivering en functieafbakening voor shelluitzonderingen. |
 
 Het schema weigert onbekende of beschermde sleutels, dubbele namen, conflicterende registraties, ongeldige typen, expliciete YAML-tags, ankers, aliassen en samenvoegsleutels. Ook een onleesbaar bestand of een symbolische link is een fout. Verwijder bij een conflict na een update de dubbele lokale vermelding en controleer de nieuwe basis.
 
@@ -417,11 +417,11 @@ monitoring:
     - resource: profile::target
       variable: profile::agent
       parameter: engine
-      disabled_value: disabled
+      value_disabled: disabled
 shell:
   sources:
     extensions: [task]
-  forbidden_interpreters: [custom]
+  interpreters_forbidden: [custom]
   exceptions:
     approved:
       - file: tools/feed.sh
@@ -996,6 +996,8 @@ Dit gedeelte beschrijft de lintarchitectuur, fixinteracties en testaanroepen. De
 ### Checkontwikkeling
 
 Beoordeel bij elke nieuwe of gewijzigde lintregel welke namen, lijsten en grenswaarden een beleidskeuze uitdrukken. Onderhoud die waarden in [`config/rules.yaml`](config/rules.yaml). Houd herkenning van Puppet-syntaxis, bewijsvoering en controles op veilige correcties in Ruby. Laat de analyse, meldingen en `--fix` dezelfde ingelezen waarden gebruiken.
+
+Begin de naam van een instelling of gegenereerde Puppet-variabele met het [onderwerp](docs/CODE_RULES.md#parameternamen-op-onderwerp-kiezen). Houd een samengesteld onderwerp bij elkaar en zet de nadere aanduiding achteraan, zoals in `install_options_required` en `line_width_maximum`. Gebruik die volgorde ook in de bijbehorende Ruby-code. Controleer bij een naamswijziging het schema, de JSON-uitvoer, lokale aanvullingen, voorbeelden en tests. Controleer bij `--fix` dat de volledige nieuwe naam vrij is.
 
 Bescherm gedeelde normen in het [schema](lib/project_lint/rules/schema.rb). Sta een [lokale aanvulling](#gedeelde-lintregels-aanvullen) alleen toe als die de basis intact laat. Registreer een goedgekeurde projectspecifieke uitzondering met haar precieze bereik in het betrokken project. Leg per veld het type, de eigenaar, de toegestane toevoegingen en de conflictcontrole vast. Werk de norm en het voorbeeld bij.
 

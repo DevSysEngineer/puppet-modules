@@ -31,8 +31,8 @@ class PackageListScopeTest < Minitest::Test
         notify { 'consumer': require => Package['alpha', 'beta'] }
       }
     PUPPET
-    code = shared_pair.sub('  stdlib::ensure_packages(', "  $alias = $required_packages\n  stdlib::ensure_packages(")
-    assert_clean_passes code.sub('Package[$required_packages]', 'Package[$alias]')
+    code = shared_pair.sub('  stdlib::ensure_packages(', "  $alias = $packages_required\n  stdlib::ensure_packages(")
+    assert_clean_passes code.sub('Package[$packages_required]', 'Package[$alias]')
   end
 
   def test_single_packages_unknown_functions_and_non_package_references_are_excluded

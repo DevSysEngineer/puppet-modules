@@ -53,9 +53,8 @@ module ProjectLint
       end
 
       def variable_name
-        prefixes = Ast.variable_prefixes(scope)
         [context_name, value.downcase.tr('-', '_')].compact.each do |candidate|
-          name = local_name(candidate, prefixes)
+          name = Ast.local_variable_name(scope, candidate)
           return name if name
         end
         'identifier'
@@ -67,16 +66,6 @@ module ProjectLint
         return "#{roles.first}_name" if roles.one?
 
         attribute_name(exact) if roles.empty?
-      end
-
-      def local_name(candidate, prefixes)
-        name = candidate
-        while (prefix = prefixes.find { |part| name.start_with?(part) })
-          name = name.delete_prefix(prefix)
-        end
-        return name if name == candidate
-
-        name if Puppet::Pops::Patterns::VAR_NAME.match?(name) && !Ast.reserved_variable_name?(name)
       end
 
       def attribute_name(exact)
@@ -106,9 +95,9 @@ module ProjectLint
       end
 
       def candidates(parts)
-        generic = Rules.load.generic_words
+        words_generic = Rules.load.words_generic
         parts.flat_map { |part| index(part) }.uniq.reject do |name|
-          name.size == 1 || generic.include?(name.downcase)
+          name.size == 1 || words_generic.include?(name.downcase)
         end
       end
 

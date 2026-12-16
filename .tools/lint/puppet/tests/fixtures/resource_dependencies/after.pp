@@ -13,13 +13,13 @@ class example {
   $admin_require = [Exec['admin'], File['config']]
 
   # Prepare resource titles before constructing dependencies.
-  $backup_required_packages = concat(
+  $backup_packages_required = concat(
     $backup_packages,
     ['server'],
   )
 
   # Register the consumer after its prerequisites.
   notify { 'consumer':
-    require => concat(Package[$backup_required_packages], $admin_require),
+    require => concat(Package[$backup_packages_required], $admin_require),
   }
 }

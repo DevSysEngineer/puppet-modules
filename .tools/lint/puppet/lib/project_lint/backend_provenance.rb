@@ -27,7 +27,7 @@ module ProjectLint
       @target = backend.fetch('resource')
       @variable = backend.fetch('variable')
       @parameter = backend.fetch('parameter')
-      @disabled = backend.fetch('disabled_value')
+      @value_disabled = backend.fetch('value_disabled')
       @resolver = ModuleResolver.new
       @warnings = []
       @declarations = ast.declarations.to_h { |declaration| [declaration.name, declaration] }
@@ -225,7 +225,7 @@ module ProjectLint
 
       def disabled_labels?(labels)
         labels.all? do |label|
-          label.is_a?(Ast::M::LiteralDefault) || (label.is_a?(Ast::M::LiteralString) && label.value == @disabled)
+          label.is_a?(Ast::M::LiteralDefault) || (label.is_a?(Ast::M::LiteralString) && label.value == @value_disabled)
         end
       end
 
@@ -305,7 +305,7 @@ module ProjectLint
 
     def allowed_comparison?(node, values)
       node.is_a?(Ast::M::ComparisonExpression) && %w[== !=].include?(node.operator) &&
-        values.any? { |value| value.literal == @disabled }
+        values.any? { |value| value.literal == @value_disabled }
     end
 
     def inspect_binary(node, result, values)

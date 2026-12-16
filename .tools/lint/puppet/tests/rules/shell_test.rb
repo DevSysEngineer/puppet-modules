@@ -21,8 +21,8 @@ class RulesShellTest < Minitest::Test
     @rules = ProjectLint::Rules.new(File.read(ProjectLint::Rules::BASE), <<~YAML)
       version: 1
       shell:
-        forbidden_interpreters: [custom]
-        forbidden_extensions: [demo]
+        interpreters_forbidden: [custom]
+        extensions_forbidden: [demo]
         exceptions:
           approved:
             - {file: feed.sh, function: parse, interpreter: python3, reason: Parse XML safely.}

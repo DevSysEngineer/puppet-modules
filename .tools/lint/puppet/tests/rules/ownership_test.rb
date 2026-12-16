@@ -16,7 +16,7 @@ class RulesOwnershipTest < Minitest::Test
   end
 
   def project_literals(rules)
-    modules = Dir.glob('*/metadata.json', base: ROOT).map { |file| File.dirname(file) } - rules.vendored
+    modules = Dir.glob('*/metadata.json', base: ROOT).map { |file| File.dirname(file) } - rules.modules_vendored
     backends = rules.backends.flat_map { |item| item.values_at('resource', 'variable') }
     exceptions = rules.approvals.flat_map { |item| item.values_at('file', 'function') }
     Regexp.union([%r{\b#{Regexp.union(modules)}(?:::|/(?:templates|files)/)}, *backends, *exceptions])
@@ -24,8 +24,8 @@ class RulesOwnershipTest < Minitest::Test
 
   def test_defaults_keep_native_width_check_and_its_suppression_together
     rules = ProjectLint::Rules.load(ROOT)
-    name = "#{rules.layout.fetch('maximum_line_width')}chars"
-    assert_includes rules.suppressions, name
+    name = "#{rules.layout.fetch('line_width_maximum')}chars"
+    assert_includes rules.suppressions_allowed, name
     assert_includes PuppetLint.configuration.checks, name.to_sym
     assert PuppetLint.configuration.public_send("#{name}_enabled?")
   end

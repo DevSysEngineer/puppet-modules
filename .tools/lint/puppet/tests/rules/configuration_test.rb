@@ -21,9 +21,9 @@ class RulesConfigurationTest < Minitest::Test
       rules = RULES.load(root)
       assert_nil rules.report['project']
       assert_empty rules.approvals
-      assert_equal %w[140chars puppet_url_without_modules], rules.suppressions
-      assert_includes rules.interpreters, 'python'
-      assert_equal 'diffutils', rules.packages.fetch('cmp')
+      assert_equal %w[140chars puppet_url_without_modules], rules.suppressions_allowed
+      assert_includes rules.interpreters_forbidden, 'python'
+      assert_equal 'diffutils', rules.command_packages.fetch('cmp')
     end
   end
 
@@ -32,23 +32,38 @@ class RulesConfigurationTest < Minitest::Test
       version: 1
       command_packages: {xmlstarlet: xmlstarlet}
       shell:
-        forbidden_interpreters: [custom]
-        forbidden_extensions: [demo]
+        interpreters_forbidden: [custom]
+        extensions_forbidden: [demo]
     YAML
   end
 
   def test_additions_are_typed
     rules = extended
-    assert_equal policy.interpreters + ['custom'], rules.interpreters
-    assert_equal policy.extensions + ['demo'], rules.extensions
-    assert_equal policy.packages.merge('xmlstarlet' => 'xmlstarlet'), rules.packages
+    assert_equal policy.interpreters_forbidden + ['custom'], rules.interpreters_forbidden
+    assert_equal policy.extensions_forbidden + ['demo'], rules.extensions_forbidden
+    assert_equal policy.command_packages.merge('xmlstarlet' => 'xmlstarlet'), rules.command_packages
   end
 
   def test_addition_origins
     rules = extended
-    assert_equal ['custom'], rules.report.dig('additions', 'shell', 'forbidden_interpreters')
-    assert_equal rules.interpreters, rules.report.dig('effective', 'shell', 'forbidden_interpreters')
-    assert_raises(FrozenError) { rules.packages.clear }
+    assert_equal ['custom'], rules.report.dig('additions', 'shell', 'interpreters_forbidden')
+    assert_equal rules.interpreters_forbidden, rules.report.dig('effective', 'shell', 'interpreters_forbidden')
+    assert_raises(FrozenError) { rules.command_packages.clear }
+  end
+
+  def documented_policy
+    guide = File.read(File.expand_path('../../README.md', __dir__))
+    section = guide.split('### Gedeelde lintregels aanvullen').last.split(/^### /).first
+    section[/^```yaml\n(.*?)^```$/m, 1]
+  end
+
+  def test_documented_policy_uses_the_effective_keys
+    example = documented_policy
+    refute_nil example
+    report = policy(example).report
+    assert_equal YAML.safe_load(example).except('version'), report.fetch('additions')
+    assert_includes report.dig('effective', 'shell', 'interpreters_forbidden'), 'custom'
+    assert_equal 'disabled', report.dig('effective', 'monitoring', 'backends').last.fetch('value_disabled')
   end
 
   def test_registrations_cannot_replace_an_existing_scope
@@ -64,9 +79,9 @@ class RulesConfigurationTest < Minitest::Test
      'version: 1, shell: {disabled: true}', 'version: 1, shell: null',
      'version: 1, suppressions: {allowed: [all]}', 'version: 1, command_packages: {cmp: cmp}',
      'version: 1, command_packages: {curl: curl}', 'version: 1, command_packages: {foo: false}',
-     'version: 1, shell: {forbidden_interpreters: [ruby]}', 'version: 1, shell: {forbidden_extensions: false}',
-     'version: 1, shell: {exceptions: {require_reason: false}}',
-     'version: 1, shell: {exceptions: {require_function_scope: false}}'].each do |data|
+     'version: 1, shell: {interpreters_forbidden: [ruby]}', 'version: 1, shell: {extensions_forbidden: false}',
+     'version: 1, shell: {exceptions: {reason_required: false}}',
+     'version: 1, shell: {exceptions: {function_scope_required: false}}'].each do |data|
       assert_raises(RULES::Error, data) { policy("{#{data}}") }
     end
   end
