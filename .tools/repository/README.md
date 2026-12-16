@@ -8,17 +8,30 @@ Regressies voor joblogs bewaken de Bash-aanroepen, native lintintegratie en gedo
 
 - [Inhoudsopgave](#inhoudsopgave)
 - [Uitvoeren](#uitvoeren)
+  - [Shellinterpreters controleren](#shellinterpreters-controleren)
 - [Onderhoud](#onderhoud)
 
 ## Uitvoeren
 
-**Werkmap:** Repositoryroot. **Shell:** POSIX shell. **Vereisten:** Ontwikkelbundle en Git-checkout. **Invoer:** Repositorydocumentatie, configuratie en synthetische consumerprojecten. **Wijzigt bestanden:** Tijdelijke consumerinstallaties; test-JUnit alleen bij expliciete rapportinstelling. **Verwacht resultaat:** Alle geselecteerde tests slagen.
+**Werkmap:** Repositoryroot. **Shell:** POSIX shell. **Vereisten:** Ontwikkelbundle en Git-checkout. **Invoer:** Repositorydocumentatie, configuratie, shellbron en synthetische consumerprojecten. **Wijzigt bestanden:** Tijdelijke consumerinstallaties; test-JUnit alleen bij expliciete rapportinstelling. **Verwacht resultaat:** Alle geselecteerde tests slagen.
 
 ```sh
 bundle exec rake test:repository
 ```
 
 `bundle exec rake test` neemt deze suite mee. Rapportlocatie en eenmalige testbootstrap volgen de [gezamenlijke testinrichting](../README.md#gezamenlijke-tooltests). Generieke helpers staan bij shared; toolspecifiek gedrag wordt bij de betreffende tool getest.
+
+### Shellinterpreters controleren
+
+De [statische lintcontrole](tests/shell_interpreters.rb) bewaakt de [interpreterkeuze](../lint/puppet/docs/OPERATIONAL_RULES.md#interpreter-en-shellcompatibiliteit). De [bijbehorende tests](tests/shell_interpreters_test.rb) draaien via `test:repository` en in de bestaande CI-taak `test:tools`. Een overtreding laat de taak falen. Voer de controle vanuit de repositoryroot afzonderlijk uit met de ontwikkelbundle en een Git-checkout.
+
+```sh
+bundle exec ruby .tools/repository/tests/shell_interpreters_test.rb
+```
+
+De controle leest bijgehouden en nieuwe, niet-genegeerde shellbestanden, inclusief scripts met een shellshebang, `.sh`-templates, checks en hulpfragmenten. Zij voert die bestanden niet uit. De melding benoemt het bestand en bij een extra aanroep ook het regelnummer. Commandotekst en argumenten blijven buiten de melding. De herkenning van commandoposities, paden, eenvoudige variabelen en pipes is statisch. Controleer dynamische constructies en gerenderde code volgens de [shellvalidatie](../../TESTS.md#shellvalidatie).
+
+Het [uitzonderingsregister in de controle](tests/shell_interpreters.rb) koppelt het repositorypad aan de commandodetectie en de exacte goedgekeurde functie. De SHA-256-controle omvat de functienaam, de interpreteraanroep en de volledige functie-inhoud. De controle blijft gelden voor de rest van het bestand. Beoordeel bij een afwijking eerst de volledige wijziging. Werk de registratie pas bij na goedkeuring volgens de [uitzonderingsprocedure](../lint/puppet/docs/OPERATIONAL_RULES.md#interpreter-en-shellcompatibiliteit). Verwijder bij het vervallen van een uitzondering ook de registratie.
 
 ## Onderhoud
 

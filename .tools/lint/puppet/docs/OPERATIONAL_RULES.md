@@ -1923,6 +1923,10 @@ Vergelijk de voorbeelden met de norm en voer de beschreven handmatige controles 
 
 Gebruik POSIX `#!/bin/sh`, tenzij benodigde functionaliteit Bash vereist. Declareer bij Bash de interpreter expliciet en documenteer de benodigde Bash-functies naast de implementatie. Houd alle code compatibel met de gedeclareerde interpreter, inclusief gegenereerde code en inline fragmenten. Gebruik geen Bash-constructies zoals arrays, `[[ ... ]]` of `pipefail` in POSIX-shellcode.
 
+Schrijf de logica van POSIX-shellscripts in de shell zelf. Gebruik shellfuncties, builtins en POSIX-hulpmiddelen voor onder meer validatie, bestandsbeheer en foutafhandeling. Gebruik een algemene programmeertaal zoals Python, Perl, Ruby of JavaScript uitsluitend bij een vooraf goedgekeurde uitzondering. Dit geldt ook voor code via `-c`, een heredoc, een pipe of een apart hulpscript.
+
+Gebruik voor gestructureerde gegevens zo nodig een [specifieke parser](#runtime-tools-op-hun-functie-beoordelen). Laat bijvoorbeeld een XML-parser velden uitlezen en houd de beslissingen over opslag, herstel en opruimen in de shell.
+
 Plaats de shebang en vereiste headers eerst, volgens [beheerde inhoud markeren](#door-puppet-beheerde-inhoud-markeren).
 
 **Herkomst**
@@ -1935,31 +1939,33 @@ Interpreterkeuze en compatibiliteit van eigen shellbron, templates en inline she
 
 **Detectiegrenzen**
 
-Puppet-lint controleert geen shellsyntaxis, scriptopbouw of gerenderd shellgedrag. De Puppet-check voor exec-escaping bewijst dit shellcontract niet.
+De [repositorycontrole](../../../repository/README.md#shellinterpreters-controleren) herkent gangbare interpreteraanroepen in shellbron. Dynamisch samengestelde commando’s, inline Puppet-code en het resultaat van templates vereisen ook handmatige review. Puppet-lint controleert geen shellsyntaxis of gerenderd shellgedrag.
 
 **Toegestane uitzonderingen**
 
 Bash is toegestaan wanneer benodigde functionaliteit dat vereist en die behoefte naast de implementatie is gedocumenteerd.
 
+Onderbouw voor een andere programmeertaal eerst waarom POSIX en de beschikbare hulpmiddelen de taak onvoldoende betrouwbaar uitvoeren. Vraag vooraf expliciete goedkeuring voor één bestand, functie, interpreter en taak. Beperk de code tot die taak, motiveer de keuze direct bij de functie en registreer de goedgekeurde uitzondering in de [repositorycontrole](../../../repository/README.md#shellinterpreters-controleren). Een commentaar alleen verleent geen toestemming. Een uitbreiding vereist opnieuw goedkeuring.
+
 **Onjuist voorbeeld**
 
-Handmatig reviewscenario: Een script met `#!/bin/sh` gebruikt `[[ ... ]]` of `pipefail`.
+Handmatig reviewscenario: Een script met `#!/bin/sh` gebruikt `[[ ... ]]` of `pipefail`. Een ander script doorstaat `sh -n`, maar gebruikt de toestemming voor een XML-parser ook om tijdelijke mappen met Python op te ruimen.
 
 **Correct voorbeeld**
 
-Handmatig reviewscenario: Gebruik POSIX-constructies of declareer Bash wanneer benodigde functionaliteit dat vereist en leg die behoefte lokaal uit.
+Handmatig reviewscenario: Selecteer tijdelijke mappen met een POSIX-`for`-lus en een strikt naampatroon. Controleer het bestandstype en sla symbolische links over. Declareer Bash alleen wanneer de benodigde functionaliteit dat vereist en leg die behoefte lokaal uit.
 
 **Grensgevallen**
 
-Bash is toegestaan wanneer benodigde functionaliteit dat vereist en die behoefte naast de implementatie is gedocumenteerd. Puppet-lint controleert geen shellsyntaxis, scriptopbouw of gerenderd shellgedrag. De Puppet-check voor exec-escaping bewijst dit shellcontract niet.
+Alleen `read_ncsc_news()` in de [NCSC-check](../../../../basic_settings/templates/monitoring/check_ncsc_advisories) mag Python 3 met de standaardbibliotheek gebruiken voor het valideren en uitlezen van RSS. `ElementTree` verwerkt geneste XML en CDATA zonder extra XML-pakket. De shell blijft verantwoordelijk voor de lock, cache, migratie, opslag en opruiming. Het aanroepen van een bestaande applicatie via haar eigen CLI valt onder de [regels voor runtime-tools](#runtime-tools-op-hun-functie-beoordelen).
 
 **Handmatige review**
 
-Vergelijk gebruikte constructies met de interpreter, ook na renderen; controleer de verplichte headers.
+Controleer de headers en vergelijk de constructies met de gedeclareerde interpreter. Volg ook na het renderen de aangeroepen commando’s, inclusief via variabelen, tot aan de uitvoerende programma’s. Beoordeel of ieder hulpmiddel bij zijn eigen taak blijft.
 
 **Verificatie**
 
-Beoordeel de onjuiste en correcte scenario’s tegen de norm en voer bij gewijzigde shellcode de [shellvalidatie](../../../../TESTS.md#shellvalidatie) uit op bron en gerenderde uitvoer. Dit zijn handmatige scenario’s; de documentatietests bewijzen alleen de structuur en verwijzingen van deze regel.
+Voer de [shellvalidatie](../../../../TESTS.md#shellvalidatie) uit op bron en gerenderde uitvoer. De [linttests voor shellinterpreters](../../../repository/tests/shell_interpreters_test.rb) toetsen de registratie, de begrenzing tot één functie en afkeuring van extra aanroepen. Beoordeel de technische noodzaak en de inhoud van de functie handmatig.
 
 ### Shellscripts in uitvoervolgorde opbouwen
 
