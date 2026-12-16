@@ -3,12 +3,15 @@
 require 'project_lint/parameter_source'
 require 'project_lint/section_layout'
 require 'project_lint/token_helpers'
+require 'project_lint/rules'
 
 module ProjectLint
   # Native checks and their local analyses.
   module Checks
     # Combine matching declarations and let stdlib report conflicting package attributes.
     module GuardedPackages
+      include Rules::Access
+
       # Recognize the guard and compare attributes through the shared Puppet AST.
       module Detection
         def guarded_title(test)
@@ -207,7 +210,7 @@ module ProjectLint
         end
 
         def validate_replacement(text, group)
-          raise PuppetLint::NoFix if text.lines.any? { |line| line.chomp.length > 140 }
+          raise PuppetLint::NoFix if exceeds_line_width?(text)
           raise PuppetLint::NoFix if group.first[:attributes].any? do |attribute|
             value_tokens(attribute).any? { |token| token.to_manifest.include?("\n") }
           end

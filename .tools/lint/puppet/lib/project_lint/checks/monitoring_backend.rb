@@ -2,6 +2,7 @@
 
 require 'project_lint/ast'
 require 'project_lint/backend_provenance'
+require 'project_lint/rules'
 
 # Project-owned Puppet lint rules.
 module ProjectLint
@@ -12,12 +13,15 @@ module ProjectLint
       include ProjectLint::AstCheck
 
       def check
-        analysis = BackendProvenance.new(ast)
+        Rules.load.backends.each { |backend| check_backend(backend) }
+      end
+
+      def check_backend(backend)
+        analysis = BackendProvenance.new(ast, backend)
         analysis.evaluate(ast.program.body)
         analysis.warnings.sort_by { |node| [node.line, node.pos] }.each do |node|
-          issue(node,
-                'Delegate backend selection to basic_settings::monitoring::custom; callers may only distinguish ' \
-                "package 'none' from enabled monitoring")
+          issue(node, "Delegate backend selection to #{backend.fetch('resource')}; callers may only distinguish " \
+                      "#{backend.fetch('parameter')} '#{backend.fetch('disabled_value')}' from enabled monitoring")
         end
       end
     end

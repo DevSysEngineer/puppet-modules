@@ -278,6 +278,8 @@ Strings vanaf puppet://, inclusief bronarrays en prefixen vóór interpolatie.
 
 **Detectiegrenzen**
 
+`project_puppet_urls` toetst de mount aan [`puppet_urls.allowed_mounts`](../README.md#gedeelde-lintregels-aanvullen). De native check blijft specifiek op `modules/` gericht.
+
 Dynamische vervolgpaths worden niet berekend. De checks bewijzen geen bestandsinhoud, servermount of toegangsrechten.
 
 **Meldingen en severity**
@@ -382,6 +384,8 @@ Package-resources voor APT/aptitude-installaties, inclusief zichtbare lokale def
 `project_packages`
 
 **Detectiegrenzen**
+
+De [centrale APT-instellingen](../README.md#gedeelde-lintregels-aanvullen) bepalen de providers (`packages.apt.providers`) en de vereiste afsluitende opties (`packages.apt.required_install_options`). Afnemers kunnen geen pakketuitzondering registreren.
 
 De check inspecteert package-resources, geen effectieve stdlib::ensure_packages-aanroepen. Onopgeloste provider, overerving, overrides en niet-herkende samengestelde opties geven reviewvarianten. Bij een letterlijke lijst controleert de implementatie de aanwezigheid van beide vereiste flags in de laatste twee posities, zonder hun onderlinge volgorde af te dwingen.
 
@@ -1434,6 +1438,8 @@ Monitoringaanroepen en statisch vindbare wrappers, backendvoorwaarden, selectors
 
 **Detectiegrenzen**
 
+De check volgt per vermelding in [`monitoring.backends`](../README.md#gedeelde-lintregels-aanvullen) de eigen variabele, parameter en uitgeschakelde waarde. Een afnemer kan een extra resourcetype laten controleren. De bestaande registratie voor `basic_settings::monitoring::custom` blijft actief.
+
 De analyse voert geen functies uit. Beoordeel dynamische wrappernamen en verborgen functiegedrag handmatig. Systemd-targetvolgorde, vendor-enablement en de inhoud van gegenereerde units hebben geen volledige automatische dekking.
 
 **Meldingen en severity**
@@ -1939,7 +1945,7 @@ Interpreterkeuze en compatibiliteit van eigen shellbron, templates en inline she
 
 **Automatische controle**
 
-`shell_interpreter` controleert via [`project-lint shell`](../README.md#shellcode-controleren) bekende interpreters, scriptnamen en eenvoudige variabelen op commandoposities. De [gedeelde configuratie](../README.md#gedeelde-lintregels-aanvullen) bepaalt de namen en toegestane uitzonderingen. De controle blijft actief binnen een gemarkeerde functie.
+`shell_interpreter` controleert via [`project-lint shell`](../README.md#shellcode-controleren) bekende interpreters, scriptnamen en eenvoudige variabelen op commandoposities. De [gedeelde configuratie](../README.md#gedeelde-lintregels-aanvullen) bepaalt de bronselectie (`shell.sources`), de verboden namen en de goedgekeurde uitzonderingen. Een lokale aanvulling kan extra bronnen laten controleren. Uitsluitingen blijven centraal. De controle blijft actief binnen een gemarkeerde functie.
 
 **Detectiegrenzen**
 

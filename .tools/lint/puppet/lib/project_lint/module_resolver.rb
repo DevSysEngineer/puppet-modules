@@ -2,10 +2,13 @@
 
 require 'project_tools/shared/modulepath'
 require 'project_lint/ast'
+require 'project_lint/rules'
 
 module ProjectLint
   # Resolve first-match module sources without following symlinks outside the configured roots.
   class ModuleResolver
+    include Rules::Access
+
     attr_reader :roots
 
     def initialize
@@ -16,7 +19,7 @@ module ProjectLint
     end
 
     def allowed_module?(name)
-      @explicit || !%w[concat debconf stdlib].include?(name)
+      @explicit || !lint_rules.vendored.include?(name)
     end
 
     def first_module_root(name)

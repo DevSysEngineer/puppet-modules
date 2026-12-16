@@ -1,12 +1,13 @@
 # frozen_string_literal: true
 
 require 'project_lint/ast'
+require 'project_lint/rules'
 
 module ProjectLint
   # Shared limits and native token categories for array layout.
   module ArrayLayoutRules
-    ARRAY_WIDTH = 60
-    LINE_WIDTH = 140
+    include Rules::Access
+
     SPACE = %i[WHITESPACE INDENT NEWLINE].freeze
     COMMENTS = %i[COMMENT SLASH_COMMENT MLCOMMENT].freeze
     OPEN = %i[LBRACK LBRACE LPAREN DQPRE].freeze
@@ -15,10 +16,11 @@ module ProjectLint
               Ast::M::LiteralFloat, Ast::M::LiteralBoolean, Ast::M::LiteralUndef,
               Ast::M::VariableExpression, Ast::M::QualifiedName].freeze
     MESSAGES = {
-      compact: 'Use compact array layout: the array fits within 60 characters and the line within 140 characters',
-      width: 'Use multiline array layout: the compact array exceeds 60 characters',
+      compact: 'Use compact array layout: the array fits within %<array>d characters ' \
+               'and the line within %<line>d characters',
+      width: 'Use multiline array layout: the compact array exceeds %<array>d characters',
       complex: 'Use multiline array layout: the array contains complex elements',
-      line: 'Use multiline array layout: required by the 140-character line layout',
+      line: 'Use multiline array layout: required by the %<line>d-character line layout',
       boundaries: 'Use one array element per line with separate opening and closing boundary lines'
     }.freeze
   end
@@ -149,7 +151,7 @@ module ProjectLint
       return :compact if plan[:node].values.empty?
       return :complex unless plan[:node].values.all? { |node| simple?(node) }
 
-      compact.length <= ARRAY_WIDTH ? :compact : :width
+      compact.length <= @array_width ? :compact : :width
     end
 
     def protect_regions(ignored)
@@ -277,7 +279,7 @@ module ProjectLint
     def diagnostic_message(plan)
       reason = plan[:reason]
       reason = :boundaries if !plan[:compact] && @parts[plan[:first]].line != @parts[plan[:last]].line
-      message = MESSAGES.fetch(reason)
+      message = format(MESSAGES.fetch(reason), array: @array_width, line: line_width)
       plan[:blocked] ? "#{message}; manual correction required [review]" : message
     end
 
@@ -343,6 +345,7 @@ module ProjectLint
     attr_reader :arrays, :replacements
 
     def initialize(tree, parts, ignored)
+      @array_width = lint_rules.layout.fetch('compact_array_width')
       prepare_source(parts)
       collect_arrays(tree)
       protect_regions(ignored)
@@ -363,7 +366,7 @@ module ProjectLint
 
     def overflowing_candidate
       @lines.each_with_index do |line, index|
-        next if line.length <= LINE_WIDTH
+        next if line.length <= line_width
 
         first = @placements.select { |_opening, number| number == index }.keys.max
         return @starts.fetch(first) if first

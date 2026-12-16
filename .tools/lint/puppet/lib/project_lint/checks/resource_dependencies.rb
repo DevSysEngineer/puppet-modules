@@ -3,12 +3,15 @@
 require 'project_lint/resource_values'
 require 'project_lint/section_layout'
 require 'project_lint/token_helpers'
+require 'project_lint/rules'
 
 module ProjectLint
   # Native checks and their local analyses.
   module Checks
     # Construct resource titles separately from references and other dependency arrays.
     module ResourceDependencies
+      include Rules::Access
+
       # Retain the statement and its execution block for conservative extraction.
       module Detection
         def candidate(node, parents)
@@ -104,7 +107,7 @@ module ProjectLint
           arguments = argument_texts(entry).map { |argument| "#{indent}  #{argument},\n" }.join
           text = "# Prepare resource titles before constructing dependencies.\n" \
                  "#{indent}$#{name} = concat(\n#{arguments}#{indent})\n\n#{indent}"
-          raise PuppetLint::NoFix if text.lines.any? { |line| line.chomp.length > 140 }
+          raise PuppetLint::NoFix if exceeds_line_width?(text)
 
           PuppetLint::Lexer.new.tokenise(text)
         end

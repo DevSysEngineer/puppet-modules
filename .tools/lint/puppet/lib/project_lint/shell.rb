@@ -3,6 +3,7 @@
 require 'open3'
 require 'project_lint/rules'
 require 'project_lint/shell/source'
+require 'project_lint/shell/selection'
 
 module ProjectLint
   # The repository gate and independent consumers use the same inventory and policy.
@@ -10,6 +11,7 @@ module ProjectLint
     def initialize(root = Dir.pwd)
       @root = root
       @rules = Rules.load(root)
+      @selection = Selection.new(@rules.shell_sources)
     end
 
     def sources
@@ -19,17 +21,10 @@ module ProjectLint
 
       files.split("\0").select do |path|
         file = File.join(@root, path)
-        next if path.include?('/fixtures/') || File.symlink?(file) || !File.file?(file)
+        next if File.symlink?(file) || !File.file?(file)
 
-        shell_source?(file, path)
+        @selection.include?(file, path)
       end
-    end
-
-    def shell_source?(file, path)
-      return true if path.match?(/\.sh(?:\.erb|\.epp)?\z/)
-      return true if path.match?(%r{(?:\A|/)(?:files|templates)/(?:.*/)?(?:check_|_)})
-
-      File.open(file, 'rb') { |io| io.gets(256).to_s.match?(%r{\A\#!\s*(?:\S*/)?(?:env\s+)?(?:ba|da|k)?sh\b}) }
     end
 
     def scan

@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
 require 'project_lint/ast'
+require 'project_lint/rules'
 
 module ProjectLint
   # Resolve local resource defaults and retain review requirements for catalog-only attributes.
   module ResourceAttributes
     include AstCheck
+    include Rules::Access
 
     def literal(node)
       case node
@@ -15,9 +17,9 @@ module ProjectLint
     end
 
     def apt_options?(node)
-      required = ['--no-install-recommends', '--no-install-suggests']
+      required = lint_rules.apt.fetch('required_install_options')
       values = literal(node)
-      return (required - values.last(2)).empty? if values.is_a?(Array)
+      return (required - values.last(required.length)).empty? if values.is_a?(Array)
       return false unless node.is_a?(Ast::M::CallNamedFunctionExpression) && node.functor_expr.value == 'concat'
 
       # Concat retains trailing duplicates, so caller flags cannot move the final policy earlier.

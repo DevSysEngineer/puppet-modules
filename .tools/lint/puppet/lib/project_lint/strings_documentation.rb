@@ -1,8 +1,16 @@
 # frozen_string_literal: true
 
+require 'project_lint/rules'
+
 module ProjectLint
   # Share Markdown-aware documentation handling between interface and layout checks.
   module StringsDocumentation
+    include Rules::Access
+
+    def documentation_width
+      lint_rules.layout.fetch('preferred_documentation_width')
+    end
+
     # Read comment blocks after earlier fixes have inserted or moved tokens.
     module CurrentRows
       def declaration_token(declaration)
@@ -131,13 +139,13 @@ module ProjectLint
     end
 
     def wrappable_atoms?(atoms, prefix_width)
-      atoms&.none? { |atom| prefix_width + atom.length > 140 }
+      atoms&.none? { |atom| prefix_width + atom.length > line_width }
     end
 
     def wrap_atoms(atoms, prefix_width)
       lines = []
       atoms.each do |atom|
-        if lines.empty? || prefix_width + lines.last.length + 1 + atom.length > 120
+        if lines.empty? || prefix_width + lines.last.length + 1 + atom.length > documentation_width
           lines << atom.dup
         else
           lines[-1] << ' ' << atom
@@ -152,7 +160,7 @@ module ProjectLint
 
     def literal_example?(text, prefix_width)
       PuppetLint::Lexer.new.tokenise(text).any? do |token|
-        %i[SSTRING STRING].include?(token.type) && prefix_width + token.to_manifest.length > 140
+        %i[SSTRING STRING].include?(token.type) && prefix_width + token.to_manifest.length > line_width
       end
     rescue PuppetLint::LexerError
       false

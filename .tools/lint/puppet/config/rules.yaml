@@ -1,6 +1,65 @@
 version: 1
 suppressions:
   allowed: [140chars, puppet_url_without_modules, shell_interpreter]
+monitoring:
+  backends:
+    - resource: basic_settings::monitoring::custom
+      variable: basic_settings::monitoring::package
+      parameter: package
+      disabled_value: none
+modules:
+  vendored: [concat, debconf, stdlib]
+packages:
+  apt:
+    providers: [apt, aptitude]
+    required_install_options: [--no-install-recommends, --no-install-suggests]
+puppet_urls:
+  allowed_mounts: [modules, files]
+layout:
+  maximum_line_width: 140
+  preferred_documentation_width: 120
+  compact_array_width: 60
+repeated_identifier:
+  generic_words:
+    - 'true'
+    - 'false'
+    - undef
+    - simple
+    - native
+    - 'yes'
+    - 'no'
+    - 'on'
+    - 'off'
+    - none
+    - default
+    - present
+    - absent
+    - installed
+    - latest
+    - running
+    - stopped
+    - enabled
+    - disabled
+    - file
+    - directory
+    - link
+    - root
+    - full
+    - purged
+    - debug
+    - info
+    - warning
+    - error
+    - then
+    - elif
+    - else
+    - fi
+    - do
+    - done
+    - esac
+resource_list_reuse:
+  minimum_common_items: 3
+  minimum_overlap_percentage: 80
 command_packages:
   bash: bash
   cmp: diffutils
@@ -11,6 +70,12 @@ command_packages:
   unzip: unzip
   wget: wget
 shell:
+  sources:
+    extensions: [sh, sh.erb, sh.epp]
+    directories: [files, templates]
+    prefixes: [check_, _]
+    interpreters: [sh, bash, dash, ksh]
+    excluded_directories: [fixtures]
   forbidden_interpreters:
     - python
     - pythonw

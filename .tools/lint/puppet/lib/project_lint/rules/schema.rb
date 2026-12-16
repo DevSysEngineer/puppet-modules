@@ -1,10 +1,15 @@
 # frozen_string_literal: true
 
+require 'project_lint/rules/policy'
+require 'project_lint/rules/validation'
+
 module ProjectLint
   class Rules
     # Validate both the required defaults and the smaller set of legal project additions.
     class Schema
-      NAME = /\A[a-z0-9][a-z0-9+._-]*\z/.freeze
+      include Policy
+      include Validation
+
       FUNCTION = /\A[A-Za-z_]\w*\z/.freeze
       FILE = %r{\A(?!\.{1,2}(?:/|\z))[\w.+-]+(?:/(?!\.{1,2}(?:/|\z))[\w.+-]+)*\z}.freeze
 
@@ -14,19 +19,14 @@ module ProjectLint
       end
 
       def validate
-        keys = %w[version command_packages shell]
-        fields(@data, @base ? keys : keys + ['suppressions'], 'rules')
+        keys = %w[version command_packages shell monitoring]
+        fields(@data, @base ? keys : keys + PROTECTED, 'rules')
         raise Error, 'expected version 1' unless @data['version'].eql?(1)
 
-        suppressions unless @base
+        central_policy unless @base
+        monitoring(@data['monitoring']) if @data.key?('monitoring')
         packages(@data['command_packages']) if @data.key?('command_packages')
         shell(@data['shell']) if @data.key?('shell')
-      end
-
-      def fields(value, keys, field, required: !@base)
-        raise Error, "#{field}: expected mapping" unless value.is_a?(Hash)
-        raise Error, "#{field}: unknown or protected key" unless (value.keys - keys).empty?
-        raise Error, "#{field}: missing key" if required && value.size != keys.size
       end
 
       def suppressions
@@ -40,18 +40,12 @@ module ProjectLint
         raise Error, 'expected command_packages mapping' unless map.is_a?(Hash)
 
         names(map.keys, @base&.fetch('command_packages').to_h.keys, 'command_packages')
-        raise Error, 'invalid package name' unless map.values.all? { |name| NAME === name }
-      end
-
-      def names(values, existing, field)
-        raise Error, "#{field}: expected list of names" unless values.is_a?(Array) && values.all? { |v| NAME === v }
-        return if (existing + values).uniq.size == existing.size + values.size
-
-        raise Error, "#{field}: duplicate name or conflict"
+        raise Error, 'invalid package name' unless map.values.all?(NAME)
       end
 
       def shell(settings)
-        fields(settings, %w[forbidden_interpreters forbidden_extensions exceptions], 'shell')
+        fields(settings, %w[forbidden_interpreters forbidden_extensions exceptions sources], 'shell')
+        sources(settings['sources']) if settings.key?('sources')
         %w[forbidden_interpreters forbidden_extensions].each do |field|
           names(settings[field], original(field), field) if settings.key?(field)
         end

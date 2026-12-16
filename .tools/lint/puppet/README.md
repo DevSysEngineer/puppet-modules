@@ -379,11 +379,32 @@ Gebruik één YAML-document met `version: 1`. Het [schema](lib/project_lint/rule
 | Sleutel | Wat een project mag toevoegen |
 | --- | --- |
 | `command_packages` | Nieuwe commandonamen met hun bewezen Debian- of Ubuntu-package voor [`project_exec_packages`](docs/CODE_RULES.md#packageafhankelijkheden-bij-externe-commandos). Bestaande namen liggen vast. |
+| `monitoring.backends` | Nieuwe [monitoringaanroepen](docs/OPERATIONAL_RULES.md#targets-en-monitoring), elk met een uniek resourcetype, de centrale variabele, de doorgegeven parameter en de waarde die monitoring uitschakelt. |
+| `shell.sources.extensions` | Extra bestandsextensies zonder voorlooppunt, ook samengesteld zoals `task.erb`. |
+| `shell.sources.directories` en `shell.sources.prefixes` | Extra mapnamen en bestandsvoorvoegsels. De selectie combineert elke mapnaam met elk voorvoegsel, inclusief de basiswaarden. |
+| `shell.sources.interpreters` | Extra programmanamen voor herkenning van een shellshebang. Dit geeft geen toestemming om die programma’s vanuit shellcode aan te roepen. |
 | `shell.forbidden_interpreters` | Extra programmanamen in kleine letters. De controle herkent ook versienummers zoals in `python3.11`. |
 | `shell.forbidden_extensions` | Extra extensies van rechtstreeks aangeroepen scripts, zonder voorlooppunt. |
 | `shell.exceptions.approved` | Eén registratie per relatief bestandspad en functie met exacte interpreter en reden. Volg eerst de [goedkeuringsprocedure](docs/OPERATIONAL_RULES.md#interpreter-en-shellcompatibiliteit). |
 
-De lader voegt lijsten samen en voegt uitsluitend nieuwe commandosleutels toe. Lege aanvullingen wissen niets. De gem bepaalt `suppressions.allowed` en verplicht met `require_reason` en `require_function_scope` een motivering en een functie. Het schema weigert onbekende of beschermde sleutels, dubbele namen, conflicterende registraties, ongeldige typen, expliciete YAML-tags, ankers, aliassen en samenvoegsleutels. Ook een onleesbaar bestand of een symbolische link is een fout. Verwijder bij een conflict na een update de dubbele lokale vermelding en controleer de nieuwe basis.
+De lader voegt lijsten samen en accepteert uitsluitend nieuwe commandosleutels en resourcetypen. Lege aanvullingen wissen niets. Gebruik voor `shell.sources` letterlijke namen zonder paden of jokertekens. Begin met een letter, cijfer of underscore. Daarna zijn ook punten, plustekens en koppeltekens toegestaan.
+
+Vul per backend alle vier de velden uit het voorbeeld in. Schrijf `resource` en `variable` met minstens twee naamdelen gescheiden door `::`, zonder `$`. Begin elk deel met een kleine letter en gebruik verder kleine letters, cijfers en underscores. Voor `parameter` is ook een underscore als eerste teken toegestaan. Schrijf `disabled_value` als een letterlijke naam volgens dezelfde tekenregels als bij `shell.sources`. Zet YAML-waarden zoals `'off'` tussen aanhalingstekens. De check volgt de variabele en parameter per backend afzonderlijk, ook via wrappers.
+
+De volgende instellingen zijn voor alle afnemers van dezelfde gemversie gelijk.
+
+| Centrale sleutels | Betekenis |
+| --- | --- |
+| `modules.vendored` | Overgeslagen modules bij het [impliciete modulepad](#aanroepen-van-modules-controleren). |
+| `packages.apt.providers` en `packages.apt.required_install_options` | Herkende APT-providers en vereiste afsluitende opties. De [procedure voor een pakketuitzondering](docs/OPERATIONAL_RULES.md#apt-opties-expliciet-afsluiten) blijft gelden. |
+| `puppet_urls.allowed_mounts` | Toegestane mounts voor `project_puppet_urls`. De native controle houdt haar eigen bereik. |
+| `layout.maximum_line_width`, `layout.preferred_documentation_width` en `layout.compact_array_width` | Positieve aantallen tekens. De twee laatste grenzen mogen de eerste niet overschrijden. De maximumlengte moet aansluiten op de actieve native check en de gelijknamige suppressie, nu `140chars`. |
+| `repeated_identifier.generic_words` | Generieke woorden die buiten de vergelijking van herhaalde namen vallen. |
+| `resource_list_reuse.minimum_common_items` en `resource_list_reuse.minimum_overlap_percentage` | Positief geheel aantal gedeelde titels en minimaal percentage van beide lijsten, van 1 tot en met 100, voor gedeeltelijke overlap. |
+| `shell.sources.excluded_directories` | Uitgesloten mappen bij de [shellcontrole](#shellcode-controleren). |
+| `suppressions.allowed`, `shell.exceptions.require_reason` en `shell.exceptions.require_function_scope` | Toegestane suppressies en de verplichte motivering en functieafbakening voor shelluitzonderingen. |
+
+Het schema weigert onbekende of beschermde sleutels, dubbele namen, conflicterende registraties, ongeldige typen, expliciete YAML-tags, ankers, aliassen en samenvoegsleutels. Ook een onleesbaar bestand of een symbolische link is een fout. Verwijder bij een conflict na een update de dubbele lokale vermelding en controleer de nieuwe basis.
 
 Fragment van een lokale `.project-lint.yaml`. Vervang de voorbeeldnamen door de beoordeelde namen van je project.
 
@@ -391,7 +412,15 @@ Fragment van een lokale `.project-lint.yaml`. Vervang de voorbeeldnamen door de 
 version: 1
 command_packages:
   xmlstarlet: xmlstarlet
+monitoring:
+  backends:
+    - resource: profile::target
+      variable: profile::agent
+      parameter: engine
+      disabled_value: disabled
 shell:
+  sources:
+    extensions: [task]
   forbidden_interpreters: [custom]
   exceptions:
     approved:
@@ -416,13 +445,13 @@ bundle exec project-lint shell
 bundle exec project-lint shell --junit shell.xml
 ```
 
-De [shellcontrole](lib/project_lint/shell.rb) leest bijgehouden en nieuwe, niet-genegeerde bestanden via `git ls-files`. Zij selecteert shellshebangs, `.sh` met eventueel `.erb` of `.epp` en bestanden met naamvoorvoegsel `check_` of `_` onder `files/` of `templates/`. Symbolische links en testdata onder `/fixtures/` vallen buiten de selectie. De controle voert de bronnen niet uit. De native opdracht `puppet-lint` controleert alleen manifests.
+De [shellcontrole](lib/project_lint/shell.rb) leest bijgehouden en nieuwe, niet-genegeerde bestanden via `git ls-files`. De [selectie](lib/project_lint/shell/selection.rb) gebruikt [`shell.sources`](#gedeelde-lintregels-aanvullen). Standaard selecteert zij shebangs voor `sh`, `bash`, `dash` en `ksh`, bestanden met `.sh` met eventueel `.erb` of `.epp` en bestanden met naamvoorvoegsel `check_` of `_` onder `files/` of `templates/`. Symbolische links en testdata onder `/fixtures/` vallen buiten de selectie. De controle voert de bronnen niet uit. De native opdracht `puppet-lint` controleert alleen manifests.
 
 Elke geselecteerde bron en iedere ontbrekende geregistreerde bron telt één keer. Status 0 betekent geen overtredingen. Status 1 betekent minstens één overtreding, inclusief een ongebruikte uitzondering. De console en JUnit noemen het bestand, de oorzaak en bij een betrokken regel het regelnummer. Commandotekst en argumenten blijven buiten de melding. Status 2 betekent ongeldige opties, ongeldige configuratie, een mislukte inventarisatie of een lees- of rapportfout. Controleer bij een lege selectie de werkmap en de Git-selectie. `-h` en `--help` tonen de opties zonder controle.
 
 ### Aanroepen van modules controleren
 
-`PROJECT_TOOLS_MODULEPATH` volgt de [gedeelde padvalidatie](../../README.md#gedeeld-modulepad). Zonder deze variabele zoekt de linter vanaf de huidige werkmap als moduleverzameling en slaat hij de vendored namen `concat`, `debconf` en `stdlib` over. Stel de variabele in externe projecten expliciet in.
+`PROJECT_TOOLS_MODULEPATH` volgt de [gedeelde padvalidatie](../../README.md#gedeeld-modulepad). Zonder deze variabele gebruikt de linter de huidige werkmap als moduleverzameling en slaat hij de namen uit [`modules.vendored`](#gedeelde-lintregels-aanvullen) over. Bij een expliciet modulepad geldt deze uitsluiting niet. Stel de variabele in externe projecten expliciet in.
 
 De resolver gebruikt eerst declaraties uit de actuele lintinvoer. Daarna kiest hij de eerste modulemap met de gevraagde modulenaam en zoekt daar `example/manifests/init.pp` voor `example`, of `example/manifests/item.pp` voor `example::item`. Ontbreekt dat manifest, dan zoekt hij niet verder in een latere kopie van de module. Bestanden achter symlinks buiten de ingestelde modulemap worden niet gelezen.
 
@@ -966,7 +995,11 @@ Dit gedeelte beschrijft de lintarchitectuur, fixinteracties en testaanroepen. De
 
 ### Checkontwikkeling
 
-Onderhoud herbruikbare beleidswaarden in [`config/rules.yaml`](config/rules.yaml). Houd de analyse en veilige correcties in Ruby. Plaats projectspecifieke uitzonderingen uitsluitend in de [lokale configuratie](#gedeelde-lintregels-aanvullen) van het betrokken project. Leg per uitbreidbaar veld het type, de toegestane toevoegingen en de conflictcontrole vast. Test de [samenvoeging](tests/rules/configuration_test.rb), de [opdrachtregel](tests/rules/command_test.rb) en de [geïnstalleerde gem](tests/external/rules_test.rb) met en zonder lokale regels. Controleer dat een foutieve aanvulling geen gedeeltelijke configuratie of wijziging via `--fix` oplevert.
+Beoordeel bij elke nieuwe of gewijzigde lintregel welke namen, lijsten en grenswaarden een beleidskeuze uitdrukken. Onderhoud die waarden in [`config/rules.yaml`](config/rules.yaml). Houd herkenning van Puppet-syntaxis, bewijsvoering en controles op veilige correcties in Ruby. Laat de analyse, meldingen en `--fix` dezelfde ingelezen waarden gebruiken.
+
+Bescherm gedeelde normen in het [schema](lib/project_lint/rules/schema.rb). Sta een [lokale aanvulling](#gedeelde-lintregels-aanvullen) alleen toe als die de basis intact laat. Registreer een goedgekeurde projectspecifieke uitzondering met haar precieze bereik in het betrokken project. Leg per veld het type, de eigenaar, de toegestane toevoegingen en de conflictcontrole vast. Werk de norm en het voorbeeld bij.
+
+Test [grenswaarden en conflicten](tests/rules/settings_test.rb), [samenvoeging](tests/rules/configuration_test.rb), [checkgedrag](tests/rules/integration_test.rb), de [opdrachtregel](tests/rules/command_test.rb) en de [geïnstalleerde gem](tests/external/rules_test.rb) met en zonder lokale regels. Controleer dat een foutieve aanvulling geen gedeeltelijke configuratie of wijziging via `--fix` oplevert. Varieer ook de [basisregels in een testgem](tests/external/policy_test.rb) om achtergebleven vaste waarden zichtbaar te maken. De [controle op projectnamen](tests/rules/ownership_test.rb) herkent bekende moduleverwijzingen, monitoringnamen en geregistreerde scripts en functies in `lib` en `bin`. Beoordeel andere vaste waarden tijdens de review.
 
 - Begin bij de bestaande codenorm en onderscheid automatisch bewijs van handmatige review. Onderzoek eerst of een native check, geïnstalleerde plugin of projectcheck het contract al behandelt; breid die waar mogelijk uit in plaats van concurrerende detectie of correctie toe te voegen.
 - Beoordeel iedere nieuwe of gewijzigde lintregel per meldingsvariant op veilige automatische correctie, ook bestaande checks zonder autofix. Implementeer een fix wanneer beschikbare informatie de correctie eenduidig bepaalt en behoud van gedrag en gegevens aantoonbaar is. Implementeer een veilige deelverzameling als slechts een deel eenduidig is. Baseer fixes nooit op onbewezen aannames of ontwerpkeuzes die gedrag of data kunnen schaden. Leg het oordeel vast onder `Autofix` en `Autofixvoorwaarden`; benoem bij ontbrekende of gedeeltelijke fixes welke informatie, handmatige beslissing of technische mogelijkheid ontbreekt.

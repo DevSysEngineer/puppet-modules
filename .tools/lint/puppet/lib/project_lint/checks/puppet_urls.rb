@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'project_lint/rules'
+
 # Project-owned Puppet lint rules.
 module ProjectLint
   # Native checks and their local analyses.
@@ -7,13 +9,15 @@ module ProjectLint
     # Implements the project_puppet_urls check through the native Puppet-lint contract.
     module PuppetUrls
       def check
+        mounts = Rules.load.mounts
+        allowed = %r{\Apuppet://[^/]*/#{Regexp.union(mounts)}/}
+        message = "puppet:// URL must use a #{mounts.join('/ or ')}/ mount"
         tokens.each do |token|
           # Keep the upstream scope: literal strings and the fixed prefix before interpolation, including source arrays.
           next unless %i[SSTRING STRING DQPRE].include?(token.type) && token.value.start_with?('puppet://')
-          next if token.value.match?(%r{\Apuppet://[^/]*/(?:modules|files)/})
+          next if token.value.match?(allowed)
 
-          notify(:warning, message: 'puppet:// URL must use a modules/ or files/ mount', line: token.line,
-                           column: token.column)
+          notify(:warning, message: message, line: token.line, column: token.column)
         end
       end
 

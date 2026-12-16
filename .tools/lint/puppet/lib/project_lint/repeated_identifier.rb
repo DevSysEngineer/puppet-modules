@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'project_lint/resource_values'
+require 'project_lint/rules'
 
 module ProjectLint
   # Analyze names in literal data, keeping Puppet scopes and interpolation expressions distinct.
@@ -8,9 +9,6 @@ module ProjectLint
     M = Ast::M
     IDENTIFIER = /[a-zA-Z][a-zA-Z0-9]*(?:[-_][a-zA-Z0-9]+)*/.freeze
     WHOLE = /\A#{IDENTIFIER}\z/.freeze
-    GENERIC = %w[true false undef simple native yes no on off none default present absent installed latest
-                 running stopped enabled disabled file directory link root full purged debug info warning error
-                 then elif else fi do done esac].freeze
     SCOPE_TYPES = [M::NamedDefinition, M::LambdaExpression, M::NodeDefinition].freeze
     EXCLUDED = [M::Parameter, M::HeredocExpression, M::TextExpression, M::TypeAlias, M::TypeDefinition].freeze
 
@@ -104,8 +102,13 @@ module ProjectLint
       def initialize(parts)
         @words = Hash.new { |hash, word| hash[word] = [] }
         @claimed = Hash.new { |hash, part| hash[part] = [] }.compare_by_identity
-        @seeds = parts.flat_map { |part| index(part) }.uniq.reject do |name|
-          name.size == 1 || GENERIC.include?(name.downcase)
+        @seeds = candidates(parts)
+      end
+
+      def candidates(parts)
+        generic = Rules.load.generic_words
+        parts.flat_map { |part| index(part) }.uniq.reject do |name|
+          name.size == 1 || generic.include?(name.downcase)
         end
       end
 

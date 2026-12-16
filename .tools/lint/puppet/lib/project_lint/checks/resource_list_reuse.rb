@@ -4,12 +4,15 @@ require 'project_lint/parameter_source'
 require 'project_lint/section_layout'
 require 'project_lint/token_helpers'
 require 'project_lint/resource_values'
+require 'project_lint/rules'
 
 module ProjectLint
   # Native checks and their local analyses.
   module Checks
     # Compare literal origins and resource types, retaining package-specific installation semantics.
     module ResourceListReuse
+      include Rules::Access
+
       # Follow only syntax whose title-list constituents are known without evaluating Puppet.
       module Sources
         def list_sources(node, seen = [])
@@ -143,7 +146,9 @@ module ProjectLint
 
         def near_match?(left_names, right_names)
           common = (left_names & right_names).length
-          common >= 3 && common * 5 >= left_names.length * 4 && common * 5 >= right_names.length * 4
+          threshold = lint_rules.overlap
+          common >= threshold.fetch('minimum_common_items') &&
+            common * 100 >= [left_names.length, right_names.length].max * threshold.fetch('minimum_overlap_percentage')
         end
 
         def installer?(entry)
@@ -306,7 +311,7 @@ module ProjectLint
         def declaration_text(group, indent)
           text = group.map { |entry| literal_tokens(entry) }.first.map(&:to_manifest).join
           declaration = "$#{base_name(group)} = [#{text}]"
-          raise PuppetLint::NoFix if text.include?("\n") || indent.length + declaration.length > 140
+          raise PuppetLint::NoFix if text.include?("\n") || indent.length + declaration.length > line_width
 
           declaration
         end
@@ -370,7 +375,7 @@ module ProjectLint
           raise PuppetLint::NoFix unless closing&.next_token&.type == :NEWLINE
 
           text = extension_text(extra, indent)
-          raise PuppetLint::NoFix if text.lines.any? { |line| line.chomp.length > 140 }
+          raise PuppetLint::NoFix if exceeds_line_width?(text)
 
           [closing, lex(text)]
         end

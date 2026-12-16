@@ -4,10 +4,13 @@ require 'project_lint/resource_attributes'
 require 'project_lint/resource_values'
 require 'project_lint/module_resolver'
 require 'project_lint/package_graph/branches'
+require 'project_lint/rules'
 
 module ProjectLint
   # A bounded source graph: installation evidence and ordering evidence are independent.
   class PackageGraph
+    include Rules::Access
+
     # Read fixed values and resource identities with the existing lexical value analysis.
     class Source
       include ResourceAttributes
@@ -156,7 +159,7 @@ module ProjectLint
       def uncertain_package?(source, entry, state)
         attrs = entry[:attrs]
         !entry[:guaranteed] || entry[:indirect] || state.nil? || attrs.key?('name') ||
-          (attrs.key?('provider') && !%w[apt aptitude].include?(source.value(attrs['provider'])))
+          (attrs.key?('provider') && !lint_rules.apt_provider?(source.value(attrs['provider'])))
       end
 
       def installed_state?(state)
@@ -188,7 +191,7 @@ module ProjectLint
 
       def installing_options?(options)
         options.is_a?(Hash) && installed_state?(options.fetch('ensure', 'installed')) &&
-          !options.key?('name') && (!options.key?('provider') || %w[apt aptitude].include?(options['provider']))
+          !options.key?('name') && (!options.key?('provider') || lint_rules.apt_provider?(options['provider']))
       end
 
       def record_installed_keys(names, class_key)

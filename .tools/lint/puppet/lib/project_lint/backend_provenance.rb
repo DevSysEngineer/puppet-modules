@@ -6,7 +6,6 @@ require 'project_lint/module_resolver'
 module ProjectLint
   # Follow backend-derived decisions through lexical assignments and monitoring calls.
   class BackendProvenance
-    TARGET = 'basic_settings::monitoring::custom'
     BackendValue = Struct.new(:backend, :literal, :decisions)
 
     include VariableDependencies
@@ -23,8 +22,12 @@ module ProjectLint
     }.freeze
     attr_reader :ast, :warnings
 
-    def initialize(ast)
+    def initialize(ast, backend)
       @ast = ast
+      @target = backend.fetch('resource')
+      @variable = backend.fetch('variable')
+      @parameter = backend.fetch('parameter')
+      @disabled = backend.fetch('disabled_value')
       @resolver = ModuleResolver.new
       @warnings = []
       @declarations = ast.declarations.to_h { |declaration| [declaration.name, declaration] }
@@ -82,7 +85,7 @@ module ProjectLint
         visited = []
         until pending.empty?
           candidate = pending.shift
-          return true if candidate == TARGET
+          return true if candidate == @target
           next if visited.include?(candidate)
 
           visited << candidate
@@ -114,13 +117,13 @@ module ProjectLint
         return [] unless resource_names(resource).any? { |name| wrapper?(name) }
 
         resource.bodies.flat_map do |body|
-          package_attributes(body).flat_map { |operation| variable_reads(operation.value_expr) - bound }
+          backend_attributes(body).flat_map { |operation| variable_reads(operation.value_expr) - bound }
         end
       end
 
-      def package_attributes(body)
+      def backend_attributes(body)
         body.operations.select do |operation|
-          operation.is_a?(Ast::M::AttributeOperation) && operation.attribute_name == 'package'
+          operation.is_a?(Ast::M::AttributeOperation) && operation.attribute_name == @parameter
         end
       end
 
@@ -141,7 +144,7 @@ module ProjectLint
     module LexicalBindings
       def evaluate_variable(node, environment, *)
         name = node.expr.value.delete_prefix('::')
-        environment.fetch(name) { BackendValue.new(name == 'basic_settings::monitoring::package', nil, []) }
+        environment.fetch(name) { BackendValue.new(name == @variable, nil, []) }
       end
 
       def evaluate_declaration(node, environment, *)
@@ -221,7 +224,9 @@ module ProjectLint
       end
 
       def disabled_labels?(labels)
-        labels.all? { |label| label.is_a?(Ast::M::LiteralDefault) || (label.is_a?(Ast::M::LiteralString) && label.value == 'none') }
+        labels.all? do |label|
+          label.is_a?(Ast::M::LiteralDefault) || (label.is_a?(Ast::M::LiteralString) && label.value == @disabled)
+        end
       end
 
       def evaluate_if(node, environment, guards, owner)
@@ -287,7 +292,7 @@ module ProjectLint
     end
 
     def calls_wrapper?(owner, names)
-      owner != TARGET && names.any? { |name| wrapper?(name) }
+      owner != @target && names.any? { |name| wrapper?(name) }
     end
 
     def evaluate_children(node, environment, guards, owner)
@@ -300,7 +305,7 @@ module ProjectLint
 
     def allowed_comparison?(node, values)
       node.is_a?(Ast::M::ComparisonExpression) && %w[== !=].include?(node.operator) &&
-        values.any? { |value| value.literal == 'none' }
+        values.any? { |value| value.literal == @disabled }
     end
 
     def inspect_binary(node, result, values)

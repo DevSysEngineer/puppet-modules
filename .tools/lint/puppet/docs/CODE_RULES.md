@@ -716,6 +716,8 @@ Alle letterlijke Puppet-arrays in eigen code en voorbeelden, inclusief toekennin
 
 **Detectiegrenzen**
 
+Analyse en correctie gebruiken [`layout.compact_array_width` en `layout.maximum_line_width`](../README.md#gedeelde-lintregels-aanvullen) voor de compacte array en de hele regel.
+
 Datatypeparameters, resource-referencehaken en indexeringen zijn geen arrayliterals. De volledige bron van een geïnterpoleerde string is één ondoorzichtig element: arrays binnen die interpolatie worden niet afzonderlijk opgemaakt. De eenvoudige AST-vormen zijn `LiteralString`, `ConcatenatedString`, `LiteralInteger`, `LiteralFloat`, `LiteralBoolean`, `LiteralUndef`, `VariableExpression` en `QualifiedName`, plus `UnaryMinusExpression` met rechtstreeks een numerieke literal. De parserstructuur, niet de geschreven tokennaam, bepaalt de categorie.
 
 Commentaar, heredocs en strings met fysieke regeleinden beschermen de volledige omvattende arrayregio. Die arrays worden nooit samengevouwen of automatisch herschreven. Alleen aantoonbare afwijkingen aan elementposities, grenzen of komma's worden gemeld. Meerregelige complexe expressies waarvan de inhoud niet veilig verplaatst kan worden vragen eveneens handmatige correctie. Geen melding betekent bij onzekere bronankers geen bewijs van volledige normnaleving.
@@ -2404,7 +2406,7 @@ Externe commando’s in alle `exec`-velden en door Puppet beheerde scripts, incl
 
 De analyse hergebruikt lokale resource-defaults en vaste package-/referencelijsten, ook via `concat`. Hij beoordeelt `package`-declaraties en `stdlib::ensure_packages` afzonderlijk van relaties via `require`, `subscribe`, `before`, `notify` en relatiepijlen. Eenvoudige transitieve relaties via bestanden tellen mee. Packages in een bereikbare class tellen mee via `include`, `contain`, `require`, classdeclaraties of een positieve omvattende `defined(Class[...])`-guard met één classreference. Classbronnen komen uit dezelfde invoer of het [ingestelde modulepad](../README.md#aanroepen-van-modules-controleren). Alleen een classreference bewijst geen installatie; `include` bewijst geen ordering.
 
-`PackageGraph` beoordeelt relevante routes door `case`, `if`/`elsif`/`else` en `unless` afzonderlijk, inclusief geneste keuzes en keuzes binnen verplichte parentclasses. Een package is gegarandeerd wanneer iedere route waarop de onderzochte `exec` kan bestaan zijn installatie borgt. Verschillende geldige dependencyketens per route mogen dezelfde ordering bewijzen; installatie en relaties uit verschillende routes worden nooit samengevoegd tot één bewijs.
+`PackageGraph` herkent dezelfde [APT-providers](../README.md#gedeelde-lintregels-aanvullen) uit `packages.apt.providers` als `project_packages`. De analyse beoordeelt relevante routes door `case`, `if`/`elsif`/`else` en `unless` afzonderlijk, inclusief geneste keuzes en keuzes binnen verplichte parentclasses. Een package is gegarandeerd wanneer iedere route waarop de onderzochte `exec` kan bestaan zijn installatie borgt. Verschillende geldige dependencyketens per route mogen dezelfde ordering bewijzen. Installatie en relaties uit verschillende routes worden nooit samengevoegd tot één bewijs.
 
 Een ontbrekende `else` of `default` telt als een lege route. Een rechtstreeks, aantoonbaar uitgevoerd `fail()` beëindigt een route zonder catalogus; die route hoeft geen runtimepackages te leveren. Lokale variabelen en lijsten mogen per route verschillen als een eenduidige eerdere toekenning op die route hun waarde vastlegt; parameterdefaults zijn geen vaste waarden.
 
@@ -2638,6 +2640,8 @@ Resourcetitels, resource references en letterlijke tekst in expressies binnen to
 `project_repeated_hardcoded_identifier` zoekt vanaf twee voorkomens van een naam. Een volledige naam begint met een ASCII-letter en kan een enkel woord zijn. In langere strings kan ook een samengestelde naam met een koppelteken of underscore de basis leveren. Punten, schuine strepen, koppeltekens en underscores kunnen een voor- of achtervoegsel begrenzen. Bij overlap krijgt de langste herhaalde naam voorrang.
 
 **Detectiegrenzen**
+
+De uitgesloten generieke woorden staan centraal in [`repeated_identifier.generic_words`](../README.md#gedeelde-lintregels-aanvullen).
 
 De vergelijking is hoofdlettergevoelig. Letters en cijfers vormen één woord. Een losse letter levert te weinig informatie om een gedeelde naam af te leiden. Een afzonderlijk toegekende naam, een vergelijkingswaarde en een pakketnaam blijven als geheel herkenbaar. Dit geldt ook voor pakketnamen in lijsten die via lokale variabelen en `concat` naar een pakketdeclaratie, reference of installatieaanroep gaan. Classnamen, gekwalificeerde Puppet-symbolen, vaste modulebronnen, systeemcommando’s onder de standaard bin- en sbin-paden, template- en lookupsleutels, commandonamen, optieflags en shellvariabelen in letterlijke tekst verwijzen naar eigen interfaces. Een identifier als commandoargument blijft herkenbaar. Ze leveren geen bewijs dat een fragment dezelfde lokale naam aanduidt. Samengestelde namen worden afgeleid uit naam- of padtekst. Een zelfstandig gevonden identifier kan ook in een gewoon tekstbericht worden herkend. Shellblokwoorden zoals `fi` en `done` begrenzen instructies. De check slaat deze woorden en generieke waarden zoals `true`, `false`, `simple`, `native` en `undef` over. Hashsleutels, datatypeargumenten, parameterdefaults, commentaar, heredocs en de expressies binnen interpolaties leveren geen bewijs voor herhaling.
 
@@ -3216,6 +3220,8 @@ Resourcedeclaraties, references en stdlib::ensure_packages met minstens twee ver
 `project_resource_list_reuse`
 
 **Detectiegrenzen**
+
+Voor gedeeltelijke overlap gelden beide [centrale grenzen](../README.md#gedeelde-lintregels-aanvullen) uit `resource_list_reuse`. `minimum_common_items` bepaalt het aantal gedeelde titels en `minimum_overlap_percentage` het vereiste aandeel in elk van beide sets.
 
 Gelijke sets, volledige uitbreidingen en overlap vanaf drie namen en 80% aan beide kanten worden onderscheiden. Onbekende expressies, parameterdefaults, andere functies en lambdascopes blijven buiten vergelijking.
 
