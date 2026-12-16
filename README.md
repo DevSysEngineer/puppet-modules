@@ -1314,7 +1314,7 @@ Bij `package => 'openitcockpit'` zijn de locaties onder `/etc/openitcockpit-agen
 | --- | --- |
 | APT | `apt/<source>_<version>.txt` |
 | AutoMySQLBackup | `automysqlbackup/db.<databasenaam>` (eerste waarneming bij automatische detectie) |
-| NCSC-adviezen | `ncsc_advisories/state.json` en NCSC-broncache |
+| NCSC-adviezen | `ncsc_advisories/` met `state.json`, de bronbestanden in `cache/` en de verwerkte adviezen in `records/` |
 | Mirth Connect | `mirth_connect/mirth_queue_state.txt` |
 | Docker Compose | `docker_compose_<registratienaam>/docker_compose_<registratienaam>.state` |
 | Puppet Server | `puppet_server/last_seen` |
@@ -1323,9 +1323,11 @@ Onderbreek bij het verplaatsen van bestaande statusbestanden alle betrokken chec
 
 Ontbrekende APT-changelogs worden bij een volgende controle van security-updates opgehaald; deze aanvullende diagnose verandert de statusberekening niet.
 
-De [NCSC-check](basic_settings/templates/monitoring/check_ncsc_advisories) koppelt nieuws en CSAF-adviezen aan geïnstalleerde dpkg-pakketten en relevant APT-aanbod. Bij de eerste start beoordeelt zij de laatste 90 dagen; daarna neemt zij ook eerder bewaarde bevindingen mee. Dit is geen volledige kwetsbaarheidsscan: containers, ingebouwde softwarecomponenten en niet-herkende productnamen vallen buiten deze pakketinventarisatie. `basic_settings::packages` registreert de check automatisch wanneer monitoring actief is, met de standaardwaarden van het script. De check verwerkt de geselecteerde adviezen zonder intern tijdbudget; de timeout van de OpenITCOCKPIT-registratie begrenst de totale uitvoering.
+De [NCSC-check](basic_settings/templates/monitoring/check_ncsc_advisories) koppelt nieuws en CSAF-adviezen aan geïnstalleerde dpkg-pakketten en relevant APT-aanbod. De check beoordeelt de wijzigingen van de afgelopen 90 dagen en bewaart ook oudere adviezen die nodig zijn voor openstaande bevindingen of een onderbroken import. Containers, ingebouwde softwarecomponenten en niet-herkende productnamen vallen buiten deze pakketinventarisatie. `basic_settings::packages` registreert de check automatisch wanneer monitoring actief is. De timeout van de OpenITCOCKPIT-registratie begrenst de totale uitvoering.
 
-De check bewaart bevindingen en hun openstaande perioden in `ncsc_advisories/state.json`. Een bevinding hoort bij een combinatie van CVE, bronpakket, architectuur en distributie. De tellers houden nieuwe bevindingen, openstaande perioden, heropeningen en afhandeling bij; zij tellen geen meldingen aan ontvangers. De duurmetingen tonen hoe lang een bevinding openstaat of openstond tot de operationele afhandeling. Bewaar dit bestand bij verplaatsing volgens de opslaginstructie hierboven. Beschadigde state wordt niet automatisch gewist: onderzoek de fout voordat je de historie herstelt. De [scriptheader en hulptekst](basic_settings/templates/monitoring/check_ncsc_advisories) beschrijven de vereisten voor zelfstandig gebruik, opties en interpretatie van de duurtellers.
+De check bewaart bevindingen en hun openstaande perioden in `ncsc_advisories/state.json`. Een bevinding hoort bij een combinatie van CVE, bronpakket, architectuur en distributie. De tellers houden nieuwe bevindingen, openstaande perioden, heropeningen en afhandeling bij. Ze tellen geen meldingen aan ontvangers. De duurmetingen tonen hoe lang een bevinding openstaat of openstond tot de operationele afhandeling.
+
+Verplaats de volledige statemap volgens de opslaginstructie hierboven. Verwijder `check.lock` nooit terwijl de check kan draaien. Na een onderbreking ruimt de eerstvolgende uitvoering met de exclusieve lock achtergebleven `.work.*`-mappen op en hervat ze de import. Bij onvoldoende ruimte of een mislukte opruiming meldt de check `UNKNOWN`. Onderzoek bij herhaalde onderbrekingen de agentlog en de beschikbare schijfruimte. Laat `state.json` staan om de historie te behouden. De check wist beschadigde state niet automatisch. De [scriptheader en hulptekst](basic_settings/templates/monitoring/check_ncsc_advisories) beschrijven de vereisten voor zelfstandig gebruik, de opties en de metingen.
 
 Als verse APT-pakketlijsten nodig zijn voor de beoordeling, kan de check die zelf verversen. Dat gebeurt alleen bij bruikbare NCSC-bronnen, volledige brondekking en een geslaagde APT-beoordeling. De check installeert, upgradet of verwijdert geen software. `apt_current` betekent operationeel afgehandeld volgens de NCSC/APT-policy; deze status is geen onafhankelijk bewijs dat de CVE is gerepareerd. Beoordeel de genoemde adviezen en pakketupdates daarom inhoudelijk.
 

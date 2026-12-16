@@ -18,12 +18,16 @@ JQ=$(command -v jq 2>/dev/null) || die 'jq not available'
 PYTHON=$(command -v python3 2>/dev/null) || die 'python3 not available'
 CURL=$(command -v curl 2>/dev/null) || die 'curl not available'
 DATE=$(command -v date 2>/dev/null) || die 'date not available'
+CP=$(command -v cp 2>/dev/null) || die 'cp not available'
+DU=$(command -v du 2>/dev/null) || die 'du not available'
 DPKG=$(command -v dpkg 2>/dev/null) || die 'dpkg not available'
 DPKGQUERY=$(command -v dpkg-query 2>/dev/null) || die 'dpkg-query not available'
 APTGET=$(command -v apt-get 2>/dev/null) || die 'apt-get not available'
 APTCACHE=$(command -v apt-cache 2>/dev/null) || die 'apt-cache not available'
 APTMARK=$(command -v apt-mark 2>/dev/null) || die 'apt-mark not available'
 FLOCK=$(command -v flock 2>/dev/null) || die 'flock not available'
+ID=$(command -v id 2>/dev/null) || die 'id not available'
+MKDIR=$(command -v mkdir 2>/dev/null) || die 'mkdir not available'
 MKTEMP=$(command -v mktemp 2>/dev/null) || die 'mktemp not available'
 MV=$(command -v mv 2>/dev/null) || die 'mv not available'
 RM=$(command -v rm 2>/dev/null) || die 'rm not available'
@@ -43,14 +47,17 @@ COVERAGE_COMPLETE=true
 USAGE_TEXT="Usage: $0 [-S directory] [-t seconds] [-l characters] [-h]
 Environment: STATE_DIR (-S, existing private directory); CACHE_TTL (-t, default 300, minimum 60); DETAIL_LIMIT (-l, default 6000).
 Precedence: CLI, non-empty environment, default. Last repeated option wins.
-NCSC news and CSAF changes cover an initial 90-day selection, plus retained findings; this is not a complete vulnerability scan.
+NCSC news and CSAF changes cover a rolling 90-day window plus open findings and pending imports. This is not a complete vulnerability scan.
 Only installed dpkg packages are correlated. Containers, embedded components and unrelated product names are outside that inventory.
 Installed packages and their versions are assessed separately; one CVE/source/architecture/distribution finding retains their combined outcome and history.
 The check may refresh APT lists; it never upgrades, installs or removes software. OpenITCOCKPIT controls the maximum execution time and terminates the check.
 apt_current means operationally resolved by NCSC/APT policy; a CVE fix is not independently verified.
 Counters count CVE/source/architecture/distribution combinations and open periods, not notifications.
 Period MTTR is delta resolve_sec_total / delta resolved_total within the same stats_epoch; do not average the MTTR gauge.
-Stop all users of this state before moving it. Preserve state.json and private permissions; corrupt state is never reset automatically."
+Keep state.json, cache/ and records/ together. Stop all users before moving them and preserve private permissions.
+The lock protects recovery of interrupted imports and cleanup of abandoned .work.XXXXXX directories.
+Allow at least 16 MiB of free space in addition to the data being written. Corrupt state is never reset automatically.
+Storage metrics report the state file, combined cache and records, workspace before removal and reclaimed workspace space in bytes."
 OPTERR=0
 while getopts ':S:t:l:h' opt; do
     case "$opt" in
@@ -63,20 +70,188 @@ done
 shift $((OPTIND - 1))
 [ "$#" -eq 0 ] || die "$USAGE_TEXT"
 
-# Updates the working state only; commit_state publishes counters and findings together.
+# Measure allocated space before cleanup, including hidden files inside each private directory.
+storage_size() {
+    storage_usage=$($DU -sx -B1 -- "$@" 2>/dev/null) || return 1
+    printf '%s\n' "$storage_usage" | $AWK '{size += $1} END {printf "%.0f", size}'
+}
+
+# Unknown measurements have no unit and must remain distinct from zero bytes.
+storage_gauge() {
+    if storage_value=$(storage_size "$@"); then
+        printf '%sB' "$storage_value"
+    else
+        printf 'U'
+    fi
+}
+
+# Leave room for another full source list even when the agent runs as root.
+require_space() {
+    space_info=$($STAT -f -c '%a %S' "$STATE_DIR") || die 'cannot measure available storage'
+    space_blocks=${space_info% *}
+    space_unit=${space_info#* }
+    [ "$((space_blocks * space_unit))" -ge "$((16777216 + $1))" ] ||
+        die 'insufficient free space in the state directory, free space and retry'
+}
+
+# Keep the lock until the normal exit or signal handler has removed this run's files.
+remove_workspace() {
+    $RM -rf --one-file-system -- "$1" 2>/dev/null && [ ! -e "$1" ]
+}
+
+# Updates the working state only. The published history remains usable if a write fails.
 update_state() {
-    $JQ "$@" "$WORK/state.json" > "$WORK/state.next" 2>/dev/null &&
+    $JQ -ce "$@" "$WORK/state.json" > "$WORK/state.next" 2>/dev/null &&
         $MV "$WORK/state.next" "$WORK/state.json"
+}
+
+# Reject malformed or incomplete JSON before both migration and publication.
+validate_state() {
+    $JQ -se --argjson now "$2" '
+        def uint: type=="number" and .>=0 and floor==.;
+        def advisory_path: test("^[0-9]{4}/ncsc-[0-9]{4}-[0-9]{4,}\\.json\\z") and .[0:4]==.[10:14];
+        if length!=1 then error("expected one state") else .[0] end |
+        .schema as $schema |
+        ($schema==1 or $schema==2) and (.stats_epoch|uint) and .stats_epoch<=$now and (.last_run|uint) and .last_run<=$now and
+        (.http|type)=="object" and (.docs|type)=="object" and (.pending|type)=="array" and
+        (.findings|type)=="object" and (.news|type)=="array" and (.selection_since|type)=="number" and
+        (.indexed|type)=="boolean" and
+        all([.news_at,.csaf_at,.apt_started_at,.apt_completed_at,.last_resolve][]; .==null or uint) and
+        (.apt_exit==null or (.apt_exit|uint)) and
+        ([.findings_total,.episodes_total,.reopens_total,.resolved_total,.removed_total,.resolve_sec_total]|all(.[];uint)) and
+        all(.http[]; (.time|uint) and .time<=$now) and
+        all(.pending[]; (.path|advisory_path) and (.date|uint)) and
+        all(.docs|keys[]; advisory_path) and all(.docs[]; (.date|uint) and ($schema==2 or (.records|type)=="array")) and
+        all(.findings|to_entries[]; .key==.value.key and (.value |
+            (.cve|type)=="string" and (.source|type)=="string" and (.arch|type)=="string" and (.distro|type)=="string" and
+            (.opened_at==null or ((.opened_at|uint) and .opened_at<=$now)) and (.status|type)=="string" and
+            (.history|type)=="array" and (.ever_open|type)=="boolean" and (.binaries|type)=="array"))
+    ' "$1" >/dev/null 2>&1
 }
 
 # Keep the working copy usable after publishing collection progress or final findings.
 commit_state() {
-    $JQ . "$WORK/state.json" > "$STATE_DIR/state.next" &&
-        $MV "$STATE_DIR/state.next" "$STATE_DIR/state.json" || die 'atomic state replacement failed'
+    state_length=$($STAT -c %s "$WORK/state.json") || die 'cannot measure state'
+    require_space "$state_length"
+    publish_time=$($DATE +%s) || die 'event clock unavailable'
+    validate_state "$WORK/state.json" "$publish_time" || die 'invalid state replacement, previous history retained'
+    $CP "$WORK/state.json" "$WORK/publish" &&
+        $MV -T "$WORK/publish" "$STATE_DIR/state.json" || die 'atomic state replacement failed'
+}
+
+# Only files with an exact advisory name belong to this check.
+advisory_name() {
+    case "$1" in
+        ncsc-[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]*.json)
+            advisory_number=${1#ncsc-????-}
+            case "${advisory_number%.json}" in *[!0-9]*) return 1 ;; esac
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+# Resume a partial move of the original flat cache without overwriting conflicting files.
+prepare_storage() {
+    for storage_dir in "$CACHE" "$RECORDS" "$STATE_DIR"; do
+        [ ! -L "$storage_dir" ] || return 1
+        [ -d "$storage_dir" ] || $MKDIR -m 700 "$storage_dir" || return 1
+        [ "$($STAT -c %a "$storage_dir")" = 700 ] && [ "$($STAT -c %u "$storage_dir")" = "$CHECK_UID" ] || return 1
+        for storage_file in "$storage_dir/index" "$storage_dir/changes" "$storage_dir/news" "$storage_dir"/ncsc-*.json; do
+            [ -e "$storage_file" ] || [ -L "$storage_file" ] || continue
+            storage_name=${storage_file##*/}
+            case "$storage_name" in
+                index|changes|news) : ;;
+                *) advisory_name "$storage_name" || continue ;;
+            esac
+            [ -f "$storage_file" ] && [ ! -L "$storage_file" ] || return 1
+            if [ "$storage_dir" = "$STATE_DIR" ]; then
+                [ ! -e "$CACHE/$storage_name" ] && [ ! -L "$CACHE/$storage_name" ] || return 1
+                $MV -T "$storage_file" "$CACHE/$storage_name" || return 1
+            fi
+        done
+    done
+}
+
+# Split large records as lines in the private workspace without buffering them in shell variables.
+# Only move files after the JSON reader has confirmed the entire stream.
+migrate_records() {
+    (
+        cd "$WORK" || exit 1
+        {
+            $JQ -cr '.docs | to_entries[] | (.key | split("/")[1]), .value' "$STATE_DIR/state.json" &&
+                printf '%s\n' done
+        } | $AWK '
+            NR % 2 { name=$0; next }
+            { print > name; if (close(name)!=0) exit 1 }
+            END { if (NR % 2 != 1 || name!="done") exit 1 }
+        '
+    ) || return 1
+    for legacy_file in "$WORK"/ncsc-*.json; do
+        [ -f "$legacy_file" ] || continue
+        $MV -T "$legacy_file" "$RECORDS/${legacy_file##*/}" || return 1
+    done
+}
+
+# Read only revision and HTTP metadata back into the state, one checkpoint at a time.
+# Check every referenced file on startup and only the import queue after collection.
+sync_records() {
+    $JQ -r --arg phase "$1" '
+        [.pending[].path, (if $phase=="prepare" then .docs|keys[] else empty end)] | unique[]
+    ' "$WORK/state.json" > "$WORK/references" || return 1
+    [ -s "$WORK/references" ] || return 0
+    set --
+    while IFS= read -r record_path; do
+        record_file="$RECORDS/${record_path##*/}"
+        if [ -f "$record_file" ]; then
+            set -- "$@" "$record_file"
+        fi
+    done < "$WORK/references"
+    $JQ -nce --argjson count "$#" '
+        reduce inputs as $doc ({};
+            (input_filename | split("/")[-1]) as $name |
+            if has($name) or ($doc.records|type)!="array" or ($doc.date|type)!="number"
+            then error("invalid checkpoint") else .[$name]=($doc|{date,http}) end) |
+        if length==$count then . else error("incomplete checkpoint") end
+    ' "$@" </dev/null > "$WORK/revisions.json" 2>/dev/null || return 1
+
+    # Requeue missing files and recover completed imports whose queue update was interrupted.
+    update_state --slurpfile revisions "$WORK/revisions.json" --rawfile paths "$WORK/references" '
+        .pending |= INDEX(.path) |
+        reduce ($paths|split("\n")[]|select(length>0)) as $path (.;
+            ($path|split("/")[1]) as $name | $revisions[0][$name] as $doc |
+            if $doc==null and .docs[$path]!=null then
+                .pending[$path] //= {path:$path,date:.docs[$path].date} | del(.docs[$path])
+            elif $doc!=null and .pending[$path].date==$doc.date then
+                .docs[$path]={date:$doc.date} | del(.pending[$path]) |
+                if $doc.http!=null then .http[$name]=$doc.http else . end
+            elif $doc!=null and .docs[$path]!=null and .docs[$path].date!=$doc.date then
+                error("unexpected checkpoint revision")
+            else . end) |
+        .pending |= [.[]]
+    '
+}
+
+# Delete only recognized files outside the committed selection, including its pending imports.
+prune_records() {
+    for prune_file in "$CACHE"/ncsc-*.json "$RECORDS"/ncsc-*.json; do
+        prune_name=${prune_file##*/}
+        advisory_name "$prune_name" || continue
+        printf '%s\n' "$prune_name" || return 1
+    done > "$WORK/candidates" || return 1
+    $JQ -r --rawfile names "$WORK/candidates" '
+        ((.docs|keys) + [.pending[].path] | map(split("/")[1])) as $keep |
+        ($names|split("\n")|unique) - $keep | .[] | select(length>0)
+    ' "$WORK/state.json" > "$WORK/expired" || return 1
+    while IFS= read -r prune_name; do
+        $RM -f -- "$CACHE/$prune_name" "$RECORDS/$prune_name" || return 1
+    done < "$WORK/expired"
 }
 
 # Canonical keys retain significant +/# characters. No product aliases are maintained.
 JQ_COMMON='
+def open_sources:
+    [.findings[] | select(.opened_at!=null) | (.sources[]?.id, .source_id) | strings] |
+    map({key:.,value:true}) | from_entries;
 def norm: ascii_downcase | gsub("[ ._\\-\\t\\r\\n]"; "");
 def epoch: sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601;
 def branch: (try capture("^(?<v>[0-9]+\\.[0-9]+)").v catch null) // "";
@@ -161,9 +336,10 @@ parse_csaf() {
     ' "$1" 2>/dev/null
 }
 
-# Validate and extract RSS locally with the Python standard library.
+# Approved exception for RSS decoding only: POSIX text tools cannot reliably parse nested XML, CDATA and entities.
+# Python's standard ElementTree parser handles these without an additional XML package.
 read_ncsc_news() {
-    $PYTHON - "$1" "$2" <<'PY_NCSC_NEWS'
+    $PYTHON -I -B - "$1" <<'PY_NCSC_NEWS'
 import json
 import re
 import sys
@@ -178,10 +354,7 @@ def field(item, name):
     return re.sub(r"[ \t\r\n]+", " ", value).strip(XML_SPACE)
 
 try:
-    if len(sys.argv) != 3 or sys.argv[1] not in ("validate", "json"):
-        raise ValueError("invalid parser invocation")
-    mode, filename = sys.argv[1:]
-    with open(filename, "rb") as source:
+    with open(sys.argv[1], "rb") as source:
         data = source.read(MAX_BYTES + 1)
     if not data or len(data) > MAX_BYTES:
         raise ValueError("empty or oversized XML")
@@ -195,19 +368,18 @@ try:
     channels = root.findall("channel")
     if root.tag != "rss" or len(channels) != 1:
         raise ValueError("invalid RSS root/channel")
-    if mode == "json":
-        records = []
-        for item in channels[0].findall("item"):
-            record = {
-                "guid": field(item, "guid"),
-                "title": field(item, "title"),
-                "text": field(item, "description"),
-                "date": field(item, "pubDate"),
-            }
-            if not record["guid"] or not record["title"]:
-                raise ValueError("incomplete RSS item")
-            records.append(record)
-        sys.stdout.write(json.dumps(records, ensure_ascii=False) + "\n")
+    records = []
+    for item in channels[0].findall("item"):
+        record = {
+            "guid": field(item, "guid"),
+            "title": field(item, "title"),
+            "text": field(item, "description"),
+            "date": field(item, "pubDate"),
+        }
+        if not record["guid"] or not record["title"]:
+            raise ValueError("incomplete RSS item")
+        records.append(record)
+    sys.stdout.write(json.dumps(records) + "\n")
 except (OSError, ET.ParseError, ValueError, UnicodeError, LookupError):
     sys.stderr.write("NCSC news XML validation or extraction failed\n")
     sys.exit(1)
@@ -218,7 +390,9 @@ PY_NCSC_NEWS
 validate_download() {
     case "$1" in
         news)
-            read_ncsc_news validate "$2" 2>/dev/null
+            # Keep the previously validated items available if the replacement feed is invalid.
+            read_ncsc_news "$2" > "$WORK/news.next" 2>/dev/null &&
+                $MV -T "$WORK/news.next" "$WORK/news.json"
             ;;
         changes)
             $JQ -Rse "$JQ_COMMON"'
@@ -243,16 +417,18 @@ fetch_source() {
     fetch_key=$1
     fetch_url=$2
     fetch_limit=$3
+    fetch_mode=${4:-cached}
     FETCH_FRESH=false
     FETCH_TIME=$($JQ -r --arg key "$fetch_key" '.http[$key].time // 0' "$WORK/state.json") || return 1
     fetch_valid=false
-    if [ -f "$STATE_DIR/$fetch_key" ] && validate_download "$fetch_key" "$STATE_DIR/$fetch_key"; then
+    if [ -f "$CACHE/$fetch_key" ] && validate_download "$fetch_key" "$CACHE/$fetch_key"; then
         fetch_valid=true
-        if [ "${4:-cached}" = cached ] && [ $((NOW - FETCH_TIME)) -lt "$CACHE_TTL" ]; then
+        if [ "$fetch_mode" = cached ] && [ $((NOW - FETCH_TIME)) -lt "$CACHE_TTL" ]; then
             FETCH_FRESH=true
             return 0
         fi
     fi
+    require_space "$fetch_limit"
     set -- --proto '=https' --tlsv1.2 --silent --show-error --fail \
         --max-filesize "$fetch_limit" --dump-header "$WORK/headers" --output "$WORK/download" --write-out '%{http_code}'
     if [ "$fetch_valid" = true ]; then
@@ -265,7 +441,7 @@ fetch_source() {
     fetch_rc=$?
     if [ "$fetch_rc" -eq 0 ] && [ "$fetch_code" = 200 ] &&
         [ "$($STAT -c %s "$WORK/download")" -le "$fetch_limit" ] && validate_download "$fetch_key" "$WORK/download"; then
-        $MV "$WORK/download" "$STATE_DIR/$fetch_key" || return 1
+        $MV -T "$WORK/download" "$CACHE/$fetch_key" || return 1
     elif [ "$fetch_rc" -eq 0 ] && [ "$fetch_code" = 304 ] && [ "$fetch_valid" = true ]; then
         :
     else
@@ -281,7 +457,9 @@ fetch_source() {
         {time:$time,etag:([.[]|select(.key=="etag")|.value]|last // ""),
          modified:([.[]|select(.key=="last-modified")|.value]|last // "")}
     ' "$WORK/headers" > "$WORK/http.json" 2>/dev/null || return 1
-    update_state --arg key "$fetch_key" --slurpfile http "$WORK/http.json" '.http[$key]=$http[0]'
+    # Changed advisories publish their HTTP metadata together with the parsed checkpoint.
+    [ "$fetch_mode" = changed ] ||
+        update_state --arg key "$fetch_key" --slurpfile http "$WORK/http.json" '.http[$key]=$http[0]'
 }
 
 # Inventory fields come from the installed package, never from its APT candidate.
@@ -292,7 +470,7 @@ inventory() {
 
 # Index each installed binary separately so source-name matching preserves all package versions and native advisory scopes.
 build_index() {
-    $JQ -Rse "$JQ_COMMON"'
+    $JQ -cRse "$JQ_COMMON"'
         split("\n") | map(select(length>0) | split("\t") |
             if length != 9 then error("invalid inventory") else . end |
             select(.[6] == "installed") |
@@ -323,7 +501,12 @@ build_index() {
 # Ambiguous normalization and unconfirmed suffixes produce review records only.
 # A distribution-scoped package identifier selects only that installed binary.
 match_records() {
-    $JQ -ce --slurpfile index "$WORK/index.json" --arg distro "$DISTRO" --argjson now "$NOW" "$JQ_COMMON"'
+    # Read each selected checkpoint directly instead of materializing another complete records file.
+    set -- "$WORK/news-records.json"
+    while IFS= read -r record_name; do
+        set -- "$@" "$RECORDS/$record_name"
+    done < "$WORK/record-names"
+    $JQ -nce --slurpfile index "$WORK/index.json" --arg distro "$DISTRO" --argjson now "$NOW" "$JQ_COMMON"'
         def match_product:
             . as $r | ([.name,product_name] | map(norm) | unique) as $names |
             ([$names[] | $index[0].exact[.][]?] | unique_by([.source,.arch,.binary])) as $exact |
@@ -333,7 +516,8 @@ match_records() {
             $r + {source:$g.source,arch:$g.arch,binary:$g.binary,upstream:$g.upstream,branch:$g.branch,binaries:$g.binaries,distro:$distro,
                 strength:(if $sources>1 then "ambiguous" elif $sources==1 or $g.confirmed then "strong" else "candidate" end),
                 key:([$r.cve,$g.source,$g.arch,$distro]|join("|"))};
-        map(match_product) |
+        [inputs.records[] | match_product] |
+        unique_by([.cve,.name,.vendor,.source_id,.product_id,.product_status,.source,.arch,.binary]) |
         map(. as $r |
             .release = (if .release=="released" and ((.branches|length)>0 and (.branches|index($r.branch))==null)
                 then "needs_review" else .release end) |
@@ -354,7 +538,7 @@ match_records() {
             .concrete = (.applicable and (.product_status=="known_affected" or .product_status=="first_affected")) |
             .cleared = (.applicable and (.product_status=="known_not_affected" or .product_status=="fixed" or .product_status=="first_fixed")) |
             .evidence = {version:.version,status:.product_status,helper:.helper,branches:.branches,release:.release} )
-    ' "$WORK/records.json" > "$WORK/matches.json" 2>/dev/null
+    ' "$@" > "$WORK/matches.json" 2>/dev/null
 }
 
 # Only explicitly distribution-scoped Debian ranges use Debian comparison. Upstream
@@ -413,15 +597,36 @@ done
 [ "$DETAIL_LIMIT" -ge 1 ] || die 'text limit must be positive'
 [ -d "$STATE_DIR" ] && [ -w "$STATE_DIR" ] && [ ! -L "$STATE_DIR" ] || die 'managed state directory missing or unusable'
 [ "$($STAT -c %a "$STATE_DIR")" = 700 ] || die 'state directory must have mode 0700'
+CHECK_UID=$($ID -u) || die 'cannot identify the check user'
+[ "$($STAT -c %u "$STATE_DIR")" = "$CHECK_UID" ] || die 'state directory must belong to the check user'
 umask 077
-exec 9> "$STATE_DIR/check.lock" || die 'cannot open check lock'
+[ ! -L "$STATE_DIR/check.lock" ] && { [ ! -e "$STATE_DIR/check.lock" ] || [ -f "$STATE_DIR/check.lock" ]; } ||
+    die 'unsafe lock file'
+exec 9>> "$STATE_DIR/check.lock" || die 'cannot open check lock'
 $FLOCK -n 9 || die 'another run owns this state; retry next interval'
+RUN_STARTED=$($DATE +%s) || die 'event clock unavailable'
+case "$RUN_STARTED" in ''|*[!0-9]*) die 'invalid event clock' ;; esac
+for FILE in state.json state.next; do
+    [ ! -L "$STATE_DIR/$FILE" ] && { [ ! -e "$STATE_DIR/$FILE" ] || [ -f "$STATE_DIR/$FILE" ]; } ||
+        die 'unsafe state file'
+done
+
+# A hard kill skips the exit trap. Only the exclusive lock holder can reclaim these mktemp directories.
+STALE_WORKDIRS=0
+CLEANUP_SIZE=0
+for STALE in "$STATE_DIR"/.work.[[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]]; do
+    [ -d "$STALE" ] && [ ! -L "$STALE" ] || continue
+    STALE_SIZE=$(storage_size "$STALE") || die 'cannot measure abandoned workspace'
+    remove_workspace "$STALE" || die 'cannot remove abandoned workspace'
+    STALE_WORKDIRS=$((STALE_WORKDIRS + 1))
+    CLEANUP_SIZE=$((CLEANUP_SIZE + STALE_SIZE))
+done
+CACHE="$STATE_DIR/cache"
+RECORDS="$STATE_DIR/records"
 WORK=$($MKTEMP -d "$STATE_DIR/.work.XXXXXX") || die 'cannot create private workspace'
-trap '$RM -rf "$WORK"' 0
+trap 'remove_workspace "$WORK" || exit 3' 0
 trap 'exit 3' HUP INT TERM
-NOW=$($DATE +%s) || die 'event clock unavailable'
-case "$NOW" in ''|*[!0-9]*) die 'invalid event clock' ;; esac
-RUN_STARTED=$NOW
+NOW=$RUN_STARTED
 
 # Do not source os-release: parse only the two identity fields as data.
 DISTRO=$($AWK -F= '
@@ -434,32 +639,36 @@ DISTRO=$($AWK -F= '
 ' /etc/os-release 2>/dev/null) || die 'distribution identity unavailable'
 case "$DISTRO" in debian\ *|ubuntu\ *) : ;; *) die 'requires Debian or Ubuntu package semantics' ;; esac
 
+# Validate the authoritative history before moving any legacy files.
+STATE_LENGTH=0
 if [ -e "$STATE_DIR/state.json" ]; then
-    $JQ -e --argjson now "$NOW" '
-        def uint: type=="number" and .>=0 and floor==.;
-        .schema==1 and (.stats_epoch|uint) and .stats_epoch<=$now and (.last_run|uint) and .last_run<=$now and
-        (.http|type)=="object" and (.docs|type)=="object" and (.pending|type)=="array" and
-        (.findings|type)=="object" and (.news|type)=="array" and (.selection_since|type)=="number" and
-        (.indexed|type)=="boolean" and
-        all([.news_at,.csaf_at,.apt_started_at,.apt_completed_at,.last_resolve][]; .==null or uint) and
-        (.apt_exit==null or (.apt_exit|uint)) and
-        ([.findings_total,.episodes_total,.reopens_total,.resolved_total,.removed_total,.resolve_sec_total]|all(.[];uint)) and
-        all(.http[]; (.time|uint) and .time<=$now) and
-        all(.pending[]; (.path|test("^[0-9]{4}/ncsc-[0-9]{4}-[0-9]{4,}\\.json$")) and (.date|uint)) and
-        all(.docs[]; (.date|uint) and (.records|type)=="array") and
-        all(.findings|to_entries[]; .key==.value.key and (.value |
-            (.cve|type)=="string" and (.source|type)=="string" and (.arch|type)=="string" and (.distro|type)=="string" and
-            (.opened_at==null or ((.opened_at|uint) and .opened_at<=$now)) and (.status|type)=="string" and
-            (.history|type)=="array" and (.ever_open|type)=="boolean" and (.binaries|type)=="array"))
-    ' "$STATE_DIR/state.json" >/dev/null 2>&1 || die 'corrupt state or clock rollback; history retained for operator review'
-    $JQ . "$STATE_DIR/state.json" > "$WORK/state.json" || die 'state unreadable'
+    validate_state "$STATE_DIR/state.json" "$NOW" || die 'corrupt state or clock rollback; history retained for operator review'
+    # An interrupted legacy publication may leave an incomplete replacement next to valid history.
+    $RM -f -- "$STATE_DIR/state.next" || die 'cannot remove abandoned state replacement'
+    STATE_LENGTH=$($STAT -c %s "$STATE_DIR/state.json") || die 'cannot measure stored state'
+elif [ -e "$STATE_DIR/state.next" ]; then
+    die 'state.next without published history, inspect before retrying'
+fi
+require_space "$STATE_LENGTH"
+prepare_storage || die 'unsafe or conflicting cache or record files, inspect private storage'
+
+# Keep only document dates in the working state after extracting legacy records.
+if [ "$STATE_LENGTH" -gt 0 ]; then
+    LEGACY=$($JQ -r '.schema==1' "$STATE_DIR/state.json") || die 'cannot read stored schema'
+    if [ "$LEGACY" = true ]; then
+        migrate_records || die 'cannot migrate stored advisories, previous history retained'
+    fi
+    $JQ -ce --argjson now "$NOW" '
+        .schema=2 | .docs |= map_values({date}) | .selection_since=([0,$now-7776000]|max)
+    ' "$STATE_DIR/state.json" > "$WORK/state.json" || die 'cannot prepare working state'
 else
-    $JQ -n --argjson now "$NOW" '{schema:1,stats_epoch:$now,last_run:$now,selection_since:($now-7776000),
+    $JQ -cn --argjson now "$NOW" '{schema:2,stats_epoch:$now,last_run:$now,selection_since:($now-7776000),
         http:{},docs:{},pending:[],findings:{},news:[],news_at:null,csaf_at:null,indexed:false,
         apt_started_at:null,apt_completed_at:null,apt_exit:null,
         findings_total:0,episodes_total:0,reopens_total:0,resolved_total:0,removed_total:0,resolve_sec_total:0,last_resolve:null}' \
         > "$WORK/state.json" || die 'state initialization failed'
 fi
+sync_records prepare || die 'cannot validate stored advisories, inspect the record cache'
 
 # Cache discovery and a persistent queue allow interrupted imports to resume.
 if fetch_source changes 'https://advisories.ncsc.nl/csaf/v2/changes.csv' 16777216; then
@@ -467,10 +676,10 @@ if fetch_source changes 'https://advisories.ncsc.nl/csaf/v2/changes.csv' 1677721
     if [ "$($JQ -r '.indexed' "$WORK/state.json")" = false ]; then
         if fetch_source index 'https://advisories.ncsc.nl/csaf/v2/index.txt' 16777216; then
             # Reconcile discovery against the changes list before accepting the index.
-            if $JQ -Rse --rawfile index "$STATE_DIR/index" '
+            if $JQ -Rse --rawfile index "$CACHE/index" '
                 ($index|split("\n")|map(select(length>0)|{key:.,value:true})|from_entries) as $paths |
                 split("\n")|map(select(length>0)|capture("^\"(?<path>[^\"]+)\""))|all(.[];$paths[.path]==true)
-            ' "$STATE_DIR/changes" >/dev/null 2>&1; then
+            ' "$CACHE/changes" >/dev/null 2>&1; then
                 update_state '.indexed=true' || die 'cannot record initial index'
             else
                 SOURCE_USABLE=false
@@ -483,13 +692,23 @@ if fetch_source changes 'https://advisories.ncsc.nl/csaf/v2/changes.csv' 1677721
         split("\n") | map(select(length>0) | sub("\r$"; "") |
             capture("^\"(?<path>[0-9]{4}/ncsc-[0-9]{4}-[0-9]{4,}\\.json)\",\"(?<date>[^\"]+)\"$") |
             if .path[0:4]!=.path[10:14] then error("year mismatch") else {path:.path,date:(.date|epoch)} end)
-    ' "$STATE_DIR/changes" > "$WORK/changes.json" 2>/dev/null; then
-        update_state --slurpfile changes "$WORK/changes.json" '
-            . as $state | .pending = ([$changes[0][] |
-                select(.date>=$state.selection_since or $state.docs[.path]!=null) |
-                select($state.docs[.path].date != .date)] | sort_by(-.date))
+    ' "$CACHE/changes" > "$WORK/changes.json" 2>/dev/null; then
+        # Pin the source of each open finding and finish interrupted imports even when they age out.
+        update_state --slurpfile changes "$WORK/changes.json" "$JQ_COMMON"'
+            open_sources as $open |
+            .selection_since as $since |
+            (.pending | INDEX(.path)) as $queued |
+            def retained($path; $date):
+                $date >= $since or $queued[$path]!=null or
+                $open[($path | split("/")[1] | rtrimstr(".json") | ascii_upcase)]==true;
+            .docs |= with_entries(select(retained(.key; .value.date))) |
+            .docs as $docs |
+            .pending = (($queued + ([$changes[0][] | select(retained(.path; .date))] | INDEX(.path))) |
+                [.[] | select($docs[.path].date != .date)] | sort_by(-.date)) |
+            (($docs|keys) + [.pending[].path] | map(split("/")[1]) + ["changes","news","index"] |
+                map({key:.,value:true}) | from_entries) as $keep |
+            .http |= with_entries(select($keep[.key]))
         ' || die 'cannot update advisory queue'
-        commit_state
     else
         SOURCE_USABLE=false
     fi
@@ -497,24 +716,27 @@ else
     SOURCE_USABLE=false
 fi
 
-# Process the complete selection; OpenITCOCKPIT controls the overall timeout.
-while :; do
-    NEXT=$($JQ -r '.pending[0].path // empty' "$WORK/state.json") || die 'cannot read advisory queue'
-    [ -n "$NEXT" ] || break
+# Publish the queue before any checkpoint can replace a record from an earlier revision.
+commit_state
+$JQ -r '.pending[] | [.path,.date] | @tsv' "$WORK/state.json" > "$WORK/queue" || die 'cannot read advisory queue'
+while IFS="$(printf '\t')" read -r NEXT REVISION; do
     DOC_FILE=${NEXT##*/}
     if fetch_source "$DOC_FILE" "https://advisories.ncsc.nl/csaf/v2/$NEXT" 2097152 changed && [ "$FETCH_FRESH" = true ]; then
-        # Download validation already populated parsed.json for the accepted response.
-        update_state --slurpfile records "$WORK/parsed.json" '
-            .pending[0] as $next | .docs[$next.path]={date:$next.date,records:$records[0]} | .pending |= .[1:]
-        ' || die 'cannot checkpoint processed advisory'
-
-        # Publish completed documents before the executor can interrupt a later download or parse.
-        commit_state
+        # A complete record is sufficient to resume this import after a hard kill.
+        RECORD_LENGTH=$($STAT -c %s "$WORK/parsed.json") || die 'cannot measure parsed advisory'
+        require_space "$RECORD_LENGTH"
+        $JQ -cne --argjson date "$REVISION" --slurpfile records "$WORK/parsed.json" --slurpfile http "$WORK/http.json" '
+            {date:$date,records:$records[0],http:$http[0]}
+        ' > "$WORK/document.next" && $MV -T "$WORK/document.next" "$RECORDS/$DOC_FILE" ||
+            die 'cannot checkpoint processed advisory'
     else
         SOURCE_USABLE=false
         break
     fi
-done
+done < "$WORK/queue"
+if [ -s "$WORK/queue" ]; then
+    sync_records finish || die 'cannot validate processed advisories, inspect the record cache'
+fi
 PENDING=$($JQ '.pending|length' "$WORK/state.json") || die 'cannot read ingestion progress'
 if [ "$PENDING" -eq 0 ] && [ "$SOURCE_USABLE" = true ]; then
     update_state --argjson time "$CHANGES_TIME" '.csaf_at=$time' || die 'cannot record CSAF coverage'
@@ -522,16 +744,16 @@ else
     COVERAGE_COMPLETE=false
 fi
 
-# Preserve RSS item order and field values in the JSON consumed by the existing state update.
-parse_news() {
-    read_ncsc_news json "$STATE_DIR/news" > "$WORK/news.json" 2>/dev/null
-}
-if fetch_source news 'https://feeds.ncsc.nl/nieuws.rss' 2097152 && parse_news; then
-    update_state --slurpfile news "$WORK/news.json" --argjson time "$FETCH_TIME" '
+# Reuse the item list produced during validation of the selected RSS response.
+if fetch_source news 'https://feeds.ncsc.nl/nieuws.rss' 2097152; then
+    update_state --slurpfile news "$WORK/news.json" --argjson time "$FETCH_TIME" "$JQ_COMMON"'
+        open_sources as $open | .selection_since as $since |
         ($news[0]|map(.guid)) as $current |
-        .news=($news[0]+[.news[]|. as $old|select(($current|index($old.guid))==null)|
-            select(.title|test("kwetsbaar|beveilig|vulnerab|security";"i"))|
-            select((.title+" "+.text|test("CVE-[0-9]{4}-[0-9]{4,}";"i"))|not)]) | .news_at=$time
+        .news=(($news[0]|map(.seen=$time))+[.news[]|. as $old|select(($current|index($old.guid))==null)|
+            .seen //= $time |
+            select($open[.guid] or (.seen >= $since and
+                (.title|test("kwetsbaar|beveilig|vulnerab|security";"i")) and
+                (.title+" "+.text|test("CVE-[0-9]{4}-[0-9]{4,}";"i")|not)))]) | .news_at=$time
     ' || die 'cannot record news coverage'
 else
     SOURCE_USABLE=false
@@ -548,6 +770,7 @@ update_state --argjson now "$NOW" '.last_run=$now' || die 'cannot checkpoint sou
 
 # Publish collection progress before evaluation; counters and findings remain unchanged.
 commit_state
+$JQ -r '.docs | keys[] | split("/")[1]' "$WORK/state.json" > "$WORK/record-names" || die 'cannot list processed advisories'
 
 # Derive news products from bounded title tokens and the local inventory index.
 # GUID-only notices stay visible without inventing a CVE or increasing CVE counters.
@@ -563,9 +786,8 @@ collect_records() {
             {cve:$cve,name:$name,vendor:"",version:"vers:unknown/*",helper:{},product_status:"under_investigation",
              product_id:"",source_id:$item.guid,reference:$item.guid,revision:$item.date,origin:"news",published:null,
              revised:null,priority:"unknown",release:"announced",patch_date:null,branches:[],fixed_ids:[],release_fact:[]}]
-        + [.docs[].records[]] |
-        unique_by([.cve,.name,.vendor,.source_id,.product_id,.product_status])
-    ' "$WORK/state.json" > "$WORK/records.json" 2>/dev/null
+        | {records:.}
+    ' "$WORK/state.json" > "$WORK/news-records.json" 2>/dev/null
 }
 
 # Query the resolver and holds once, then inspect only locally matched binaries.
@@ -878,7 +1100,7 @@ if [ "$REVIEW_COUNT" -gt 0 ]; then
     monitor_item 'At most 20 product reviews are shown.'
 fi
 monitor_section 'Source coverage'
-monitor_item "Initial selection: last 90 days at first start, plus retained advisories. Pending documents: $PENDING."
+monitor_item "Rolling selection: last 90 days plus open findings and pending imports. Pending documents: $PENDING."
 monitor_items "$SOURCE_ERRORS"
 if [ "$INVENTORY_OK" = false ]; then
     monitor_item "Local assessment incomplete: $ASSESSMENT_STEP; finding history retained."
@@ -893,5 +1115,20 @@ monitor_item 'Review the named NCSC scope and relevant package upgrades. An APT-
 monitor_item 'Unattended-upgrades exclusions are maintenance policy, not APT holds. Containers, embedded software and unrecognized names are outside this installed-package inventory.'
 monitor_item 'Existing monitoring owns notifications; another CVE may retain the same exitcode. Verify recipients, repeat intervals and acknowledgements during deployment.'
 commit_state
+if [ "$COVERAGE_COMPLETE" = true ] && [ "$SOURCE_USABLE" = true ]; then
+    prune_records || die 'cannot remove expired advisory files, inspect the cache'
+fi
+
+# These are per-run gauges. Workspace usage is the footprint just before normal cleanup.
+STATE_SIZE=$(storage_gauge "$STATE_DIR/state.json")
+CACHE_SIZE=$(storage_gauge "$CACHE" "$RECORDS")
+WORK_SIZE=$(storage_gauge "$WORK")
+remove_workspace "$WORK" || die 'cannot remove active workspace, check storage permissions'
+trap - 0
+FINISHED=$($DATE +%s) || die 'cannot measure execution time'
+[ "$FINISHED" -ge "$RUN_STARTED" ] || die 'event clock moved backwards during cleanup'
+PERF_DATA="$PERF_DATA state_size=$STATE_SIZE;;;0 cache_size=$CACHE_SIZE;;;0 work_size=$WORK_SIZE;;;0"
+PERF_DATA="$PERF_DATA stale_workdirs=$STALE_WORKDIRS;;;0 cleanup_size=${CLEANUP_SIZE}B;;;0"
+PERF_DATA="$PERF_DATA execution_time=$((FINISHED - RUN_STARTED))s;;;0 pending_advisories=$PENDING;;;0"
 monitor_result "$SUMMARY" "$PERF_DATA"
 exit "$STATE_CODE"
