@@ -13,7 +13,7 @@ Gem::Specification.new do |spec|
         'docs/CODE_RULES.md', 'docs/DOCUMENTATION_RULES.md', 'docs/OPERATIONAL_RULES.md']
   end
   spec.bindir = 'bin'
-  spec.executables = ['puppet-lint-junit']
+  spec.executables = %w[project-lint puppet-lint-junit]
   spec.require_paths = ['lib']
 
   spec.add_dependency 'project-tools-shared', '>= 0.1.2', '< 0.2.0'

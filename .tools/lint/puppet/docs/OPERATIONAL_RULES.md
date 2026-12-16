@@ -1937,15 +1937,35 @@ Projectregel
 
 Interpreterkeuze en compatibiliteit van eigen shellbron, templates en inline shell.
 
+**Automatische controle**
+
+`shell_interpreter` controleert via [`project-lint shell`](../README.md#shellcode-controleren) bekende interpreters, scriptnamen en eenvoudige variabelen op commandoposities. De [gedeelde configuratie](../README.md#gedeelde-lintregels-aanvullen) bepaalt de namen en toegestane uitzonderingen. De controle blijft actief binnen een gemarkeerde functie.
+
 **Detectiegrenzen**
 
-De [repositorycontrole](../../../repository/README.md#shellinterpreters-controleren) herkent gangbare interpreteraanroepen in shellbron. Dynamisch samengestelde commando’s, inline Puppet-code en het resultaat van templates vereisen ook handmatige review. Puppet-lint controleert geen shellsyntaxis of gerenderd shellgedrag.
+De controle herkent gangbare paden, pipes, eenvoudige toekenningen en commandodetectie met `command -v`. Bij een herkende letterlijke heredoc blijft de inhoud buiten de analyse van shellcommando’s. Dynamisch samengestelde commando’s, complexe shellsyntaxis, inline Puppet-code en het resultaat van templates vereisen handmatige review. De controle beoordeelt de inhoud van de ingebedde taal en de noodzaak van de uitzondering evenmin.
+
+**Meldingen en severity**
+
+Alle overtredingen laten de controle falen. `unapproved interpreter in shell code` meldt een verboden, afwijkende of extra aanroep. Een ongebruikte of dubbele commandodetectie, een foutieve markering, een ontbrekende toelichting, een onafgesloten heredoc of een ontbrekende of ongebruikte registratie geeft een afzonderlijke fout met de betreffende oorzaak. Het bestand en waar mogelijk het regelnummer staan bij de melding.
+
+**Autofix**
+
+Geen
+
+**Autofixvoorwaarden**
+
+Het vervangen van een interpreter en het goedkeuren van een uitzondering vragen een inhoudelijke beslissing. De controle schrijft geen markeringen of registraties.
 
 **Toegestane uitzonderingen**
 
 Bash is toegestaan wanneer benodigde functionaliteit dat vereist en die behoefte naast de implementatie is gedocumenteerd.
 
-Onderbouw voor een andere programmeertaal eerst waarom POSIX en de beschikbare hulpmiddelen de taak onvoldoende betrouwbaar uitvoeren. Vraag vooraf expliciete goedkeuring voor één bestand, functie, interpreter en taak. Beperk de code tot die taak, motiveer de keuze direct bij de functie en registreer de goedgekeurde uitzondering in de [repositorycontrole](../../../repository/README.md#shellinterpreters-controleren). Een commentaar alleen verleent geen toestemming. Een uitbreiding vereist opnieuw goedkeuring.
+Onderbouw voor een andere programmeertaal eerst waarom POSIX en de beschikbare hulpmiddelen de taak onvoldoende betrouwbaar uitvoeren. Vraag vooraf expliciete goedkeuring voor één bestand, functie, interpreter en taak. Beperk de code tot die taak en registreer de goedkeuring met een concrete reden in [`.project-lint.yaml`](../README.md#gedeelde-lintregels-aanvullen). Gebruik een exact pad vanaf de projectroot zonder jokertekens, `.`- of `..`-componenten. Een uitbreiding vereist opnieuw goedkeuring. Verwijder bij het vervallen van de uitzondering ook de registratie.
+
+**Suppressions**
+
+Schrijf de reden in een Engelse commentaarregel direct boven `# lint:ignore:shell_interpreter`. Plaats daar direct onder de functiekop `naam() {` en zet `# lint:endignore` direct na de afsluitende `}` op een eigen regel. Eén registratie staat precies één aanroep van de genoemde interpreter in die functie toe. Een bijbehorende [commandodetectie](#externe-commandos-rechtstreeks-vinden) mag bovenaan staan. Alleen een markering of alleen een registratie is onvoldoende. Deze shellmarkering geldt uitsluitend in shellbron.
 
 **Onjuist voorbeeld**
 
@@ -1957,7 +1977,7 @@ Handmatig reviewscenario: Selecteer tijdelijke mappen met een POSIX-`for`-lus en
 
 **Grensgevallen**
 
-Alleen `read_ncsc_news()` in de [NCSC-check](../../../../basic_settings/templates/monitoring/check_ncsc_advisories) mag Python 3 met de standaardbibliotheek gebruiken voor het valideren en uitlezen van RSS. `ElementTree` verwerkt geneste XML en CDATA zonder extra XML-pakket. De shell blijft verantwoordelijk voor de lock, cache, migratie, opslag en opruiming. Het aanroepen van een bestaande applicatie via haar eigen CLI valt onder de [regels voor runtime-tools](#runtime-tools-op-hun-functie-beoordelen).
+De [projectregistratie](../../../../.project-lint.yaml) voor de [NCSC-check](../../../../basic_settings/templates/monitoring/check_ncsc_advisories) staat Python 3 uitsluitend toe in `read_ncsc_news()` voor het valideren en uitlezen van RSS. `ElementTree` verwerkt geneste XML en CDATA zonder extra XML-pakket. De shell blijft verantwoordelijk voor de lock, cache, migratie, opslag en opruiming. Het aanroepen van een bestaande applicatie via haar eigen CLI valt onder de [regels voor runtime-tools](#runtime-tools-op-hun-functie-beoordelen).
 
 **Handmatige review**
 
@@ -1965,7 +1985,7 @@ Controleer de headers en vergelijk de constructies met de gedeclareerde interpre
 
 **Verificatie**
 
-Voer de [shellvalidatie](../../../../TESTS.md#shellvalidatie) uit op bron en gerenderde uitvoer. De [linttests voor shellinterpreters](../../../repository/tests/shell_interpreters_test.rb) toetsen de registratie, de begrenzing tot één functie en afkeuring van extra aanroepen. Beoordeel de technische noodzaak en de inhoud van de functie handmatig.
+Voer de [shellvalidatie](../../../../TESTS.md#shellvalidatie) uit op bron en gerenderde uitvoer. De [linttests voor shellinterpreters](../tests/rules/shell_test.rb) toetsen de registratie, de begrenzing tot één functie en afkeuring van extra aanroepen. Review bij iedere wijziging ook de inhoud van de functie en de technische noodzaak. De controle vergelijkt geen hash van de functie-inhoud.
 
 ### Shellscripts in uitvoervolgorde opbouwen
 

@@ -1,0 +1,38 @@
+version: 1
+suppressions:
+  allowed: [140chars, puppet_url_without_modules, shell_interpreter]
+command_packages:
+  bash: bash
+  cmp: diffutils
+  curl: curl
+  jq: jq
+  rsync: rsync
+  tar: tar
+  unzip: unzip
+  wget: wget
+shell:
+  forbidden_interpreters:
+    - python
+    - pythonw
+    - pypy
+    - perl
+    - ruby
+    - jruby
+    - node
+    - nodejs
+    - php
+    - lua
+    - luajit
+    - tclsh
+    - rscript
+    - groovy
+    - julia
+    - deno
+    - pwsh
+    - powershell
+    - bun
+  forbidden_extensions: [py, pl, rb, js, lua, php]
+  exceptions:
+    require_reason: true
+    require_function_scope: true
+    approved: []

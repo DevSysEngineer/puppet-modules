@@ -1,0 +1,6 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'project_lint/shell/command'
+
+exit ProjectLint::Shell::Command.new.run(ARGV)

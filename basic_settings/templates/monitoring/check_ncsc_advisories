@@ -338,6 +338,7 @@ parse_csaf() {
 
 # Approved exception for RSS decoding only: POSIX text tools cannot reliably parse nested XML, CDATA and entities.
 # Python's standard ElementTree parser handles these without an additional XML package.
+# lint:ignore:shell_interpreter
 read_ncsc_news() {
     $PYTHON -I -B - "$1" <<'PY_NCSC_NEWS'
 import json
@@ -385,6 +386,7 @@ except (OSError, ET.ParseError, ValueError, UnicodeError, LookupError):
     sys.exit(1)
 PY_NCSC_NEWS
 }
+# lint:endignore
 
 # Validate complete documents before atomic replacement; never expand XML entities.
 validate_download() {

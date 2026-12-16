@@ -1074,7 +1074,7 @@ Lintcontrolemarkeringen in Puppet-commenttokens, niet gelijknamige tekst in stri
 
 **Detectiegrenzen**
 
-De check controleert de genoemde suppressienamen. Noodzaak, exacte begrenzing en de norm op native overgeslagen URL/template-regels blijven handmatige review.
+De check gebruikt de Puppet-namen uit de [centrale lijst met suppressies](../README.md#gedeelde-lintregels-aanvullen). De [shellmarkering](OPERATIONAL_RULES.md#interpreter-en-shellcompatibiliteit) is ongeldig in manifests. Noodzaak, exacte begrenzing en de norm op native overgeslagen URL/template-regels blijven handmatige review.
 
 **Meldingen en severity**
 
@@ -2400,7 +2400,7 @@ Externe commando’s in alle `exec`-velden en door Puppet beheerde scripts, incl
 
 **Automatische controle**
 
-`project_exec_packages` controleert een begrensd deel van `exec`-resources. De check gebruikt de expliciete Debian/Ubuntu-koppelingen `bash → bash`, `cmp → diffutils`, `curl → curl`, `jq → jq`, `rsync → rsync`, `tar → tar`, `unzip → unzip` en `wget → wget`. Hij herkent deze namen als eerste executable, ongewijzigd of onder `/bin/` en `/usr/bin/`, in `command`, de impliciete commandotitel, `onlyif`, `unless` en `refresh`. Argumentarrays en arrays met afzonderlijke guards worden volgens hun eigen betekenis behandeld. Een vaste commandoprefix vóór geïnterpoleerde argumenten en een eenduidige voorafgaande lokale toekenning tellen mee. Een pakketlijst kan ook zulke lokale stringvariabelen bevatten.
+`project_exec_packages` controleert een begrensd deel van `exec`-resources. De check gebruikt de expliciete Debian/Ubuntu-koppelingen uit [`command_packages`](../config/rules.yaml), zoals `cmp → diffutils`, inclusief [projectaanvullingen](../README.md#gedeelde-lintregels-aanvullen). Hij herkent deze namen als eerste executable, ongewijzigd of onder `/bin/` en `/usr/bin/`, in `command`, de impliciete commandotitel, `onlyif`, `unless` en `refresh`. Argumentarrays en arrays met afzonderlijke guards worden volgens hun eigen betekenis behandeld. Een vaste commandoprefix vóór geïnterpoleerde argumenten en een eenduidige voorafgaande lokale toekenning tellen mee. Een pakketlijst kan ook zulke lokale stringvariabelen bevatten.
 
 De analyse hergebruikt lokale resource-defaults en vaste package-/referencelijsten, ook via `concat`. Hij beoordeelt `package`-declaraties en `stdlib::ensure_packages` afzonderlijk van relaties via `require`, `subscribe`, `before`, `notify` en relatiepijlen. Eenvoudige transitieve relaties via bestanden tellen mee. Packages in een bereikbare class tellen mee via `include`, `contain`, `require`, classdeclaraties of een positieve omvattende `defined(Class[...])`-guard met één classreference. Classbronnen komen uit dezelfde invoer of het [ingestelde modulepad](../README.md#aanroepen-van-modules-controleren). Alleen een classreference bewijst geen installatie; `include` bewijst geen ordering.
 

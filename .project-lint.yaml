@@ -1,0 +1,8 @@
+version: 1
+shell:
+  exceptions:
+    approved:
+      - file: basic_settings/templates/monitoring/check_ncsc_advisories
+        function: read_ncsc_news
+        interpreter: python3
+        reason: Python's standard ElementTree parser handles nested RSS XML, entities and CDATA without an extra package.

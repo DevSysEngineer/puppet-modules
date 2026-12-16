@@ -56,7 +56,7 @@ Voor onderhoud aan tools of hun integratie begin je bij de [gedeelde onderhoudsa
 | [`project-tools-metadata`](metadata/project-tools-metadata.gemspec) | [Metadata](metadata/README.md) | `project-tools-metadata [--fix] [--ignore-paths GLOBS] [--junit REPORT.xml]` |
 | [`project-tools-dependencies`](dependencies/project-tools-dependencies.gemspec) | [Dependencycontrole](dependencies/README.md) | `project-tools-dependencies [--junit REPORT.xml]` |
 | [`project-tools-syntax`](syntax/project-tools-syntax.gemspec) | [Parservalidatie](syntax/README.md) | Native `puppet parser validate MANIFEST.pp`; met rapport `syntax-junit REPORT.xml MANIFEST.pp [MANIFEST.pp ...]` |
-| [`lint-project`](lint/puppet/lint-project.gemspec) | [Lint](lint/puppet/README.md) | `puppet-lint`, `puppet-lint-junit` |
+| [`lint-project`](lint/puppet/lint-project.gemspec) | [Lint](lint/puppet/README.md) | `puppet-lint`, `puppet-lint-junit`, [`project-lint shell [--junit REPORT.xml]`](lint/puppet/README.md#shellcode-controleren) en [`project-lint --show-effective-config`](lint/puppet/README.md#gedeelde-lintregels-aanvullen) |
 | [`project-tools-ruby-lint`](lint/ruby/project-tools-ruby-lint.gemspec) | [Ruby-lint](lint/ruby/README.md) | Native `rubocop` met eigen JUnit-formatter |
 | [`project-tools-secrets`](secrets/project-tools-secrets.gemspec) | [Lokale secretcontrole](secrets/README.md) | `project-tools-secrets [--json] [--junit NEW_FILE] PATH ...`; subcommando's `prepare`, `write`, `run`, `diff`, `close` en overige bewerkingen |
 | [`project-tools-shared`](shared/project-tools-shared.gemspec) | [Gedeelde library](shared/README.md) | Geen eigen executable |

@@ -1,15 +1,15 @@
 # frozen_string_literal: true
 
 require 'project_lint/resource_values'
+require 'project_lint/rules'
 
 module ProjectLint
   # Recognize a deliberately small set of executable entrypoints, without parsing shell programs.
   class CommandPackages
-    # Explicit Debian/Ubuntu providers, not a command-name-to-package heuristic.
-    PROVIDERS = { 'bash' => 'bash', 'cmp' => 'diffutils', 'curl' => 'curl', 'jq' => 'jq',
-                  'rsync' => 'rsync', 'tar' => 'tar', 'unzip' => 'unzip', 'wget' => 'wget' }.freeze
+    attr_reader :providers
 
     def initialize(ast)
+      @providers = Rules.load.packages
       @values = ResourceValues.new(ast)
     end
 
@@ -45,7 +45,7 @@ module ProjectLint
       return unless word && system_command?(word)
 
       name = File.basename(word)
-      name if PROVIDERS.key?(name)
+      name if providers.key?(name)
     end
 
     def executable_text?(node, value, array)
@@ -61,6 +61,7 @@ module ProjectLint
     end
 
     def optional?(name, onlyif)
+      name = Regexp.escape(name)
       node = resolve(onlyif)
       guards = node.is_a?(Ast::M::LiteralList) ? node.values : [node]
       guards.any? do |guard|

@@ -12,6 +12,7 @@ AllCops:
     - '.tools/secrets/bin/project-tools-secrets'
     - '.tools/metadata/bin/project-tools-metadata'
     - '.tools/lint/puppet/bin/puppet-lint-junit'
+    - '.tools/lint/puppet/bin/project-lint'
     - '.tools/syntax/bin/syntax-junit'
     - '.tools/dependencies/bin/project-tools-dependencies'
     - '.tools/**/*.rb'

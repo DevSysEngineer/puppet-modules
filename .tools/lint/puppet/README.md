@@ -94,6 +94,8 @@ Selecteer Puppet of OpenVox expliciet in de eigen Gemfile volgens [runtimekeuze]
 - [Configuratie, bestandsselectie en modulepad](#configuratie-bestandsselectie-en-modulepad)
   - [Werking van de controles](#werking-van-de-controles)
   - [Eigen lintconfiguratie](#eigen-lintconfiguratie)
+  - [Gedeelde lintregels aanvullen](#gedeelde-lintregels-aanvullen)
+  - [Shellcode controleren](#shellcode-controleren)
   - [Aanroepen van modules controleren](#aanroepen-van-modules-controleren)
   - [Modulemetadata controleren](#modulemetadata-controleren)
     - [Metadata in modulemappen](#metadata-in-modulemappen)
@@ -365,6 +367,58 @@ Bewaar projectspecifieke bestandsuitsluitingen in je eigen `.puppet-lint.rc`. De
 Houd de modules die nodig zijn voor interfacecontrole beschikbaar, ook als hun code buiten de stijlscan valt. Voeg geen regeluitsluitingen toe om echte fouten te verbergen; de toegestane lokale suppressions staan bij de betreffende [codeafspraken](docs/CODE_RULES.md).
 
 De projectconfiguratie gebruikt alle standaard ingeschakelde checks en schakelt daarnaast `class_inherits_from_params_class` in. Ook nieuwe standaardchecks komen bij een update beschikbaar. De optionele checks voor 80 tekens, booleans tussen aanhalingstekens en code op hoofdniveau staan uit: dit project volgt de [regelgrens van 140 tekens](docs/CODE_RULES.md#lange-regels) en ondersteunt daemonstrings zoals `'true'` en uitvoerbare profielen. Bestaande stijlachterstand is geen reden om een check uit te schakelen of een module uit te zonderen.
+
+### Gedeelde lintregels aanvullen
+
+De gem levert de basisregels in [`config/rules.yaml`](config/rules.yaml). Start de tools vanuit je projectroot. De [lader](lib/project_lint/rules.rb) leest uitsluitend het optionele bestand `.project-lint.yaml` in die werkmap als aanvulling. Hij zoekt niet in bovenliggende mappen, in modules of in je thuismap. Een afnemer erft dus geen uitzonderingen uit de ontwikkelcheckout. Zonder lokaal bestand geldt de basis.
+
+Het [native profiel](#eigen-lintconfiguratie) regelt de manifestselectie en CLI-opties van Puppet-lint. `--no-config` en `--config` regelen alleen die native opties. Bij het laden van `project_lint` wordt het afzonderlijke regelbestand gevalideerd, ook vóór `--fix`. De twee configuratielagen bieden geen bescherming tegen het uitschakelen van de linter zelf. Laat CI de afgesproken commando’s uitvoeren en review wijzigingen aan profielen en uitzonderingen.
+
+Gebruik één YAML-document met `version: 1`. Het [schema](lib/project_lint/rules/schema.rb) accepteert de volgende aanvullingen.
+
+| Sleutel | Wat een project mag toevoegen |
+| --- | --- |
+| `command_packages` | Nieuwe commandonamen met hun bewezen Debian- of Ubuntu-package voor [`project_exec_packages`](docs/CODE_RULES.md#packageafhankelijkheden-bij-externe-commandos). Bestaande namen liggen vast. |
+| `shell.forbidden_interpreters` | Extra programmanamen in kleine letters. De controle herkent ook versienummers zoals in `python3.11`. |
+| `shell.forbidden_extensions` | Extra extensies van rechtstreeks aangeroepen scripts, zonder voorlooppunt. |
+| `shell.exceptions.approved` | Eén registratie per relatief bestandspad en functie met exacte interpreter en reden. Volg eerst de [goedkeuringsprocedure](docs/OPERATIONAL_RULES.md#interpreter-en-shellcompatibiliteit). |
+
+De lader voegt lijsten samen en voegt uitsluitend nieuwe commandosleutels toe. Lege aanvullingen wissen niets. De gem bepaalt `suppressions.allowed` en verplicht met `require_reason` en `require_function_scope` een motivering en een functie. Het schema weigert onbekende of beschermde sleutels, dubbele namen, conflicterende registraties, ongeldige typen, expliciete YAML-tags, ankers, aliassen en samenvoegsleutels. Ook een onleesbaar bestand of een symbolische link is een fout. Verwijder bij een conflict na een update de dubbele lokale vermelding en controleer de nieuwe basis.
+
+Fragment van een lokale `.project-lint.yaml`. Vervang de voorbeeldnamen door de beoordeelde namen van je project.
+
+```yaml
+version: 1
+command_packages:
+  xmlstarlet: xmlstarlet
+shell:
+  forbidden_interpreters: [custom]
+  exceptions:
+    approved:
+      - file: tools/feed.sh
+        function: parse_feed
+        interpreter: python3
+        reason: Parse nested XML and CDATA with the standard library.
+```
+
+Voer na installatie van de [projectbundle](#gems-installeren) vanuit de projectroot in een POSIX-shell de volgende opdracht uit. Deze leest de configuratie zonder Git of bestandswijzigingen. Bij succes krijg je op stdout JSON met de basisbron (`base`), de lokale bron of `null` (`project`), de toevoegingen (`additions`) en de uitkomst (`effective`). Een configuratiefout geeft status 2. De uitvoer bevat ook de opgegeven redenen. Bewaar er geen vertrouwelijke informatie in.
+
+```sh
+bundle exec project-lint --show-effective-config
+```
+
+### Shellcode controleren
+
+Voer na `bundle install` in een POSIX-shell vanuit de root van je Git-checkout de volgende controle uit. De eerste aanroep schrijft geen bestanden. De tweede schrijft op verzoek een JUnit-rapport in de bestaande werkmap en vervangt een eerder rapport op dat pad. Kies in CI één van beide aanroepen. De [repositorytest](../../repository/README.md#shellinterpreters-controleren) gebruikt dezelfde controle al via `test:tools`.
+
+```sh
+bundle exec project-lint shell
+bundle exec project-lint shell --junit shell.xml
+```
+
+De [shellcontrole](lib/project_lint/shell.rb) leest bijgehouden en nieuwe, niet-genegeerde bestanden via `git ls-files`. Zij selecteert shellshebangs, `.sh` met eventueel `.erb` of `.epp` en bestanden met naamvoorvoegsel `check_` of `_` onder `files/` of `templates/`. Symbolische links en testdata onder `/fixtures/` vallen buiten de selectie. De controle voert de bronnen niet uit. De native opdracht `puppet-lint` controleert alleen manifests.
+
+Elke geselecteerde bron en iedere ontbrekende geregistreerde bron telt één keer. Status 0 betekent geen overtredingen. Status 1 betekent minstens één overtreding, inclusief een ongebruikte uitzondering. De console en JUnit noemen het bestand, de oorzaak en bij een betrokken regel het regelnummer. Commandotekst en argumenten blijven buiten de melding. Status 2 betekent ongeldige opties, ongeldige configuratie, een mislukte inventarisatie of een lees- of rapportfout. Controleer bij een lege selectie de werkmap en de Git-selectie. `-h` en `--help` tonen de opties zonder controle.
 
 ### Aanroepen van modules controleren
 
@@ -911,6 +965,8 @@ Zie de [gezamenlijke toolinghandleiding](../../README.md#gebouwd-gempakket-insta
 Dit gedeelte beschrijft de lintarchitectuur, fixinteracties en testaanroepen. De onderhoudssecties hieronder regelen checkontwikkeling, veilige autofix en de configuratieroute, binnen [CONTRIBUTING](../../../CONTRIBUTING.md) en [TESTS](../../../TESTS.md). Gezamenlijke installatie, distributie en CI staan in de [toolinghandleiding](../../README.md). Voor een gewone Puppet-wijziging volstaan de [werkwijze](#werkwijze-bij-een-wijziging) en de relevante codeafspraken.
 
 ### Checkontwikkeling
+
+Onderhoud herbruikbare beleidswaarden in [`config/rules.yaml`](config/rules.yaml). Houd de analyse en veilige correcties in Ruby. Plaats projectspecifieke uitzonderingen uitsluitend in de [lokale configuratie](#gedeelde-lintregels-aanvullen) van het betrokken project. Leg per uitbreidbaar veld het type, de toegestane toevoegingen en de conflictcontrole vast. Test de [samenvoeging](tests/rules/configuration_test.rb), de [opdrachtregel](tests/rules/command_test.rb) en de [geïnstalleerde gem](tests/external/rules_test.rb) met en zonder lokale regels. Controleer dat een foutieve aanvulling geen gedeeltelijke configuratie of wijziging via `--fix` oplevert.
 
 - Begin bij de bestaande codenorm en onderscheid automatisch bewijs van handmatige review. Onderzoek eerst of een native check, geïnstalleerde plugin of projectcheck het contract al behandelt; breid die waar mogelijk uit in plaats van concurrerende detectie of correctie toe te voegen.
 - Beoordeel iedere nieuwe of gewijzigde lintregel per meldingsvariant op veilige automatische correctie, ook bestaande checks zonder autofix. Implementeer een fix wanneer beschikbare informatie de correctie eenduidig bepaalt en behoud van gedrag en gegevens aantoonbaar is. Implementeer een veilige deelverzameling als slechts een deel eenduidig is. Baseer fixes nooit op onbewezen aannames of ontwerpkeuzes die gedrag of data kunnen schaden. Leg het oordeel vast onder `Autofix` en `Autofixvoorwaarden`; benoem bij ontbrekende of gedeeltelijke fixes welke informatie, handmatige beslissing of technische mogelijkheid ontbreekt.

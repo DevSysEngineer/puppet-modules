@@ -1,28 +1,29 @@
 # frozen_string_literal: true
 
+require 'project_lint/rules'
+
 # Project-owned Puppet lint rules.
 module ProjectLint
   # Native checks and their local analyses.
   module Checks
     # Restrict real lint controls while allowing ordinary prose mentioning directives.
     module Suppressions
-      ALLOWED = %w[lint:ignore:140chars lint:ignore:puppet_url_without_modules].freeze
-
       def check
+        allowed = Rules.load.suppressions
         tokens.each do |token|
           next unless %i[COMMENT MLCOMMENT SLASH_COMMENT].include?(token.type)
           next unless token.value.strip.match?(/\Alint:(?:ignore|endignore)\b/)
-          next if permitted_controls?(token.value)
+          next if permitted_controls?(token.value, allowed)
 
-          notify(:error, message: 'Only targeted 140chars and puppet_url_without_modules suppressions are allowed; ' \
+          notify(:error, message: "Only targeted #{allowed.join(' and ')} suppressions are allowed; " \
                                   'fix other lint violations', line: token.line, column: token.column)
         end
       end
 
-      def permitted_controls?(value)
+      def permitted_controls?(value, allowed)
         controls = value.strip.split.take_while { |word| word.start_with?('lint:') }
         controls == ['lint:endignore'] || (controls.any? && controls.all? do |control|
-          self.class::ALLOWED.include?(control)
+          allowed.include?(control.delete_prefix('lint:ignore:'))
         end)
       end
     end

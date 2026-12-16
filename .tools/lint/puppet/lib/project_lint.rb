@@ -2,6 +2,17 @@
 
 # Load upstream plugins before checks that can remove their original fix anchors.
 require 'puppet-lint'
+require 'project_lint/rules'
+
+# Reject invalid policy before a native --fix run can change any manifest.
+begin
+  ProjectLint::Rules.load
+rescue ProjectLint::Rules::Error => e
+  raise unless File.basename($PROGRAM_NAME) == 'puppet-lint'
+
+  abort e.message
+end
+
 require 'project_lint/version_output'
 ProjectLint::VersionOutput.announce
 require 'project_lint/native_fixes'

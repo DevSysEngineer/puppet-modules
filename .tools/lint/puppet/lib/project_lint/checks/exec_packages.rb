@@ -43,7 +43,7 @@ module ProjectLint
       end
 
       def report_package(node, field, name, graph)
-        package = CommandPackages::PROVIDERS.fetch(name)
+        package = @commands.providers.fetch(name)
         status = graph.status(package)
         detail = PROBLEMS[status]
         return unless detail
