@@ -17,7 +17,7 @@ class ParallelPlanTest < Minitest::Test
     consumer = 'consumer.rb'
     groups = [[parent, consumer]]
     plan = ProjectTools::ParallelPlan.new([consumer, 'z.rb', parent, 'a.rb'], jobs: 4, groups: groups)
-    assert_equal 3, plan.effective_jobs
+    assert_equal 3, plan.jobs_effective
     assert_includes plan.batches, [consumer, parent]
     assert_equal [consumer], ProjectTools::ParallelPlan.new([consumer], jobs: 4, groups: groups).batches.first
   end

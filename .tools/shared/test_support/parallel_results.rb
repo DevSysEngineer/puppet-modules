@@ -36,8 +36,8 @@ module ProjectTools
     end
 
     def expected_status?(data, status)
-      expected_exit = data['counts'].values_at('failures', 'errors').any?(&:positive?) ? 1 : 0
-      status && !status.signaled? && status.exitstatus == expected_exit
+      exit_status_expected = data['counts'].values_at('failures', 'errors').any?(&:positive?) ? 1 : 0
+      status && !status.signaled? && status.exitstatus == exit_status_expected
     end
 
     def check_identities(data)

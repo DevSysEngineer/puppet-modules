@@ -65,7 +65,7 @@ ci_read_findings() {
 }
 
 ci_end() {
-    local original_status="$1"
+    local exit_status_original="$1"
     local exit_status="$1"
     local result="$2"
     local completeness="$3"
@@ -91,10 +91,10 @@ ci_end() {
         reason="${reason//$'\n'/ }"
         reason="${reason//$'\r'/ }"
         printf 'Reason: %s\n' "$reason"
-    elif [ "$original_status" -ne 0 ]; then
+    elif [ "$exit_status_original" -ne 0 ]; then
         printf 'Diagnostic: native output above; status preserved by this step.\n'
     fi
-    printf 'Original exit status: %s\nDuration: %s s\n' "$original_status" "$((SECONDS - CI_LOG_STARTED))"
+    printf 'Original exit status: %s\nDuration: %s s\n' "$exit_status_original" "$((SECONDS - CI_LOG_STARTED))"
     if [ -n "$CI_LOG_DETAILS" ]; then
         printf '\n%s\n' "$CI_LOG_DETAILS"
     fi
@@ -102,13 +102,13 @@ ci_end() {
 }
 
 ci_exit() {
-    local original_status="$1"
-    if [ "$original_status" -eq 0 ]; then
-        ci_end "$original_status" PASSED complete || original_status=$?
+    local exit_status="$1"
+    if [ "$exit_status" -eq 0 ]; then
+        ci_end "$exit_status" PASSED complete || exit_status=$?
     else
-        ci_end "$original_status" ERROR incomplete 'The step ended before a result was confirmed; inspect the native diagnostic above.' || original_status=$?
+        ci_end "$exit_status" ERROR incomplete 'The step ended before a result was confirmed; inspect the native diagnostic above.' || exit_status=$?
     fi
-    exit "$original_status"
+    exit "$exit_status"
 }
 
 ci_begin() {

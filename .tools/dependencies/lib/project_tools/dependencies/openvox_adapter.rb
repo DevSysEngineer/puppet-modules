@@ -38,16 +38,16 @@ module ProjectTools
       end
 
       def isolated_runtime(&block)
-        previous_lib = ENV.delete('PUPPETLIB')
-        previous_strict = Puppet[:strict]
+        puppetlib_previous = ENV.delete('PUPPETLIB')
+        strict_previous = Puppet[:strict]
         destinations = Puppet::Util::Log.destinations.dup
         silence_native_logs
         Puppet[:strict] = :error
         # Requiring the runtime supplies defaults without reading personal configuration or facts.
         Puppet.override({ bolt_project: nil }, &block)
       ensure
-        ENV['PUPPETLIB'] = previous_lib if previous_lib
-        Puppet[:strict] = previous_strict if previous_strict
+        ENV['PUPPETLIB'] = puppetlib_previous if puppetlib_previous
+        Puppet[:strict] = strict_previous if strict_previous
         Puppet::Util::Log.destinations.replace(destinations) if destinations
       end
 

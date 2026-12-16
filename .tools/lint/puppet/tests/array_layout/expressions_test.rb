@@ -44,9 +44,9 @@ class ArrayLayoutExpressionsTest < Minitest::Test
   def test_shared_line_budget_only_expands_the_rightmost_when_sufficient
     first = "'#{'a' * 54}'"
     second = "'#{'b' * 54}'"
-    short_prefix = "$#{'v' * 30} = call("
-    assert_array_fix("#{short_prefix}[#{first}], [#{second}])\n",
-                     "#{short_prefix}[#{first}], [\n  #{second},\n])\n")
+    prefix_short = "$#{'v' * 30} = call("
+    assert_array_fix("#{prefix_short}[#{first}], [#{second}])\n",
+                     "#{prefix_short}[#{first}], [\n  #{second},\n])\n")
   end
 
   def test_fixed_newlines_between_arguments_are_preserved

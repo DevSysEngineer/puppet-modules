@@ -387,9 +387,9 @@ module ProjectLint
 
         def stdlib_serialization_helper?(root)
           helper, checksum = Registry::STDLIB_SOURCES.fetch('stdlib::rewrap_sensitive_data')
-          expected_helper = File.join(root, 'stdlib', helper)
-          source_matches?(expected_helper, root, checksum) &&
-            conflicting_paths('stdlib::rewrap_sensitive_data').all? { |file| file == expected_helper }
+          helper_expected = File.join(root, 'stdlib', helper)
+          source_matches?(helper_expected, root, checksum) &&
+            conflicting_paths('stdlib::rewrap_sensitive_data').all? { |file| file == helper_expected }
         end
 
         def source_matches?(path, root, digest)
@@ -475,7 +475,7 @@ module ProjectLint
 
         def resource_anchor(resources)
           resource = resources.first
-          comments = @leading_comments.fetch([resource.line, resource.pos], [])
+          comments = @comments_by_position.fetch([resource.line, resource.pos], [])
           return comments.first if resources.length > 1 && comments.any?
 
           @positions[[resource.line, resource.pos]]
@@ -649,7 +649,7 @@ module ProjectLint
           raise PuppetLint::NoFix unless anchor && line_prefix(anchor).match?(/\A *\z/)
 
           resource = edit[:resources].first
-          comments = @leading_comments.fetch([resource.line, resource.pos], [])
+          comments = @comments_by_position.fetch([resource.line, resource.pos], [])
           validate_comments(comments.first || anchor, last)
           raise PuppetLint::NoFix unless opening_explained?(edit, comments) && variable_group_safe?(edit, comments)
         end
@@ -704,7 +704,7 @@ module ProjectLint
         def assignment_dependencies(group, anchor)
           dependencies = group.map { |node| [assignment_names(node), variable_reads(node.right_expr)] }
           # Earlier fixes at this anchor now belong to the preceding assignment group.
-          dependencies.concat(@inserted_assignments.fetch(anchor, []))
+          dependencies.concat(@assignments_inserted.fetch(anchor, []))
           assigned = []
           linked = false
           dependencies.each do |names, reads|
@@ -728,7 +728,7 @@ module ProjectLint
           plan[:declaration].each_with_index { |token, offset| add_token(index + offset, token) }
           apply_replacements(plan)
           @introduced << plan[:name]
-          (@inserted_assignments[plan[:anchor]] ||= []) << [[plan[:name]], plan[:reads]]
+          (@assignments_inserted[plan[:anchor]] ||= []) << [[plan[:name]], plan[:reads]]
         end
 
         def apply_replacements(plan)
@@ -759,7 +759,7 @@ module ProjectLint
         @types = {}
         @resolved = {}
         @introduced = []
-        @inserted_assignments = {}.compare_by_identity
+        @assignments_inserted = {}.compare_by_identity
         @completed = []
         @edits = []
         @values = ParameterSource.new(ast)
@@ -772,7 +772,7 @@ module ProjectLint
         ast.nodes.each { |node, parents| @parents[node] = parents }
         @sections = section_starts
         @positions = token_positions
-        @leading_comments = leading_comment_sections
+        @comments_by_position = leading_comment_sections
       end
 
       def leading_comment_sections

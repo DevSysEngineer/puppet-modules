@@ -997,7 +997,7 @@ Dit gedeelte beschrijft de lintarchitectuur, fixinteracties en testaanroepen. De
 
 Beoordeel bij elke nieuwe of gewijzigde lintregel welke namen, lijsten en grenswaarden een beleidskeuze uitdrukken. Onderhoud die waarden in [`config/rules.yaml`](config/rules.yaml). Houd herkenning van Puppet-syntaxis, bewijsvoering en controles op veilige correcties in Ruby. Laat de analyse, meldingen en `--fix` dezelfde ingelezen waarden gebruiken.
 
-Begin de naam van een instelling of gegenereerde Puppet-variabele met het [onderwerp](docs/CODE_RULES.md#parameternamen-op-onderwerp-kiezen). Houd een samengesteld onderwerp bij elkaar en zet de nadere aanduiding achteraan, zoals in `install_options_required` en `line_width_maximum`. Gebruik die volgorde ook in de bijbehorende Ruby-code. Controleer bij een naamswijziging het schema, de JSON-uitvoer, lokale aanvullingen, voorbeelden en tests. Controleer bij `--fix` dat de volledige nieuwe naam vrij is.
+Pas de [algemene naamgevingsregel](docs/CODE_RULES.md#variabelen-en-instellingen-op-onderwerp-benoemen) toe op instellingen zoals `install_options_required` en `line_width_maximum`, de bijbehorende Ruby-code en gegenereerde Puppet-variabelen. Controleer bij een naamswijziging het schema, de JSON-uitvoer, lokale aanvullingen, voorbeelden en tests. Controleer bij `--fix` dat de volledige nieuwe naam vrij is.
 
 Bescherm gedeelde normen in het [schema](lib/project_lint/rules/schema.rb). Sta een [lokale aanvulling](#gedeelde-lintregels-aanvullen) alleen toe als die de basis intact laat. Registreer een goedgekeurde projectspecifieke uitzondering met haar precieze bereik in het betrokken project. Leg per veld het type, de eigenaar, de toegestane toevoegingen en de conflictcontrole vast. Werk de norm en het voorbeeld bij.
 

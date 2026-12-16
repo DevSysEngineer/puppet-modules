@@ -84,8 +84,8 @@ module ProjectLint
         (ancestor.parameters.map(&:name) + local_names(ancestor.body)).include?(name)
     end
 
-    def external_reads(name, current_path)
-      current = File.exist?(current_path) ? File.realpath(current_path) : File.expand_path(current_path)
+    def external_reads(name, path_current)
+      current = File.exist?(path_current) ? File.realpath(path_current) : File.expand_path(path_current)
       @resolver.module_files('manifests/**/*.pp').sum do |path|
         next 0 if current == File.realpath(path)
 

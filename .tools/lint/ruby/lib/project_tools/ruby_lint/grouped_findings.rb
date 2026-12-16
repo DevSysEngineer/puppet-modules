@@ -7,16 +7,16 @@ module ProjectTools
     # Keep native progress live while rendering complete native diagnostics as CI findings.
     module GroupedFindings
       def initialize(output, options = {})
-        @group_findings = ENV['GITHUB_ACTIONS'] == 'true' || ENV['GITLAB_CI'] == 'true'
+        @findings_grouped = ENV['GITHUB_ACTIONS'] == 'true' || ENV['GITLAB_CI'] == 'true'
         @findings_output = output
-        super(@group_findings ? $stderr : output, options)
+        super(@findings_grouped ? $stderr : output, options)
       end
 
-      def finished(inspected_files)
-        return super unless @group_findings
+      def finished(files_inspected)
+        return super unless @findings_grouped
 
         output.puts
-        report_summary(inspected_files.size, @total_offense_count, @total_correction_count,
+        report_summary(files_inspected.size, @total_offense_count, @total_correction_count,
                        @total_correctable_count)
         findings = Shared::ConsoleFindings.new(output: @findings_output)
         @offenses_for_files.each do |file, offenses|
@@ -26,7 +26,7 @@ module ProjectTools
       end
 
       def file_started(file, data)
-        return super unless @group_findings
+        return super unless @findings_grouped
 
         @failure_options = data.fetch(:cli_options)
         @failure_threshold = RuboCop::Cop::Severity.minimum_to_fail(@failure_options,
@@ -43,7 +43,7 @@ module ProjectTools
 
       def native_diagnostic(file, offense)
         previous = @output
-        previous_rainbow = @rainbow
+        rainbow_previous = @rainbow
         @output = StringIO.new
         @rainbow = Rainbow.new
         @rainbow.enabled = false
@@ -51,7 +51,7 @@ module ProjectTools
         @output.string
       ensure
         @output = previous
-        @rainbow = previous_rainbow
+        @rainbow = rainbow_previous
       end
 
       def finding_kind(offense)

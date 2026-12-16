@@ -6,7 +6,7 @@ require_relative 'support'
 class ValidationFlowStructureTest < Minitest::Test
   include ValidationFlowSupport
 
-  TRAILING_IMPLEMENTATIONS = [
+  BODIES_WITH_TRAILING_CODE = [
     "if $valid { notify { 'synthetic': } } else { fail('Invalid') }; $later = true",
     "if $outer { if $valid { notify { 'synthetic': } } else { fail('Invalid') }; notice('Later') }",
     "if $outer { if $valid { notify { 'synthetic': } } else { fail('Invalid') } }; notify { 'later': }",
@@ -30,7 +30,7 @@ class ValidationFlowStructureTest < Minitest::Test
   end
 
   def test_trailing_code_is_detected_at_every_enclosing_statement_block
-    TRAILING_IMPLEMENTATIONS.each do |body|
+    BODIES_WITH_TRAILING_CODE.each do |body|
       %w[fail warning ::fail ::warning].each do |function|
         assert_in_scopes(body.gsub('fail(', "#{function}("), [:warning], message: 'no implementation may follow')
       end

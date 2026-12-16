@@ -35,8 +35,8 @@ class ArrayLayoutProtectionTest < Minitest::Test
   def test_heredocs_and_multiline_complex_expressions_are_preserved
     clean = "$x = [\n  @(TEXT),\n    hello\n    | TEXT\n]\n"
     assert_clean_passes(clean)
-    invalid_layout = "$x = [@(TEXT)]\nhello\nTEXT\n"
-    assert_preserved(invalid_layout, [:warning], review: true)
+    layout_invalid = "$x = [@(TEXT)]\nhello\nTEXT\n"
+    assert_preserved(layout_invalid, [:warning], review: true)
     complex = "$x = [\n  {\n    'name' => 1,\n  },\n]\n"
     assert_clean_passes(complex)
     assert_preserved(complex.sub('  {', '    {'), [:warning], review: true)

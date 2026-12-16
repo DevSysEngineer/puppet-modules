@@ -15,7 +15,7 @@ module ProjectLint
         def initialize(ast, parameters)
           @ast = ast
           @parameters = parameters
-          @by_name = parameters.to_h { |parameter| [parameter.name, parameter] }
+          @parameters_by_name = parameters.to_h { |parameter| [parameter.name, parameter] }
           @ordered = []
           @visiting = []
         end
@@ -32,13 +32,13 @@ module ProjectLint
           raise 'Cyclic parameter defaults' if @visiting.include?(parameter)
 
           @visiting << parameter
-          dependencies(parameter).each { |name| visit(@by_name.fetch(name)) }
+          dependencies(parameter).each { |name| visit(@parameters_by_name.fetch(name)) }
           @visiting.pop
           @ordered << parameter
         end
 
         def dependencies(parameter)
-          @ast.references(parameter.value).select { |name| @by_name.key?(name) }.sort
+          @ast.references(parameter.value).select { |name| @parameters_by_name.key?(name) }.sort
         end
       end
 

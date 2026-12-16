@@ -11,18 +11,18 @@ module ProjectTools
         @limit = limit
       end
 
-      def finish(first, balanced: false, outer_quote: nil, word: false, shell: false)
+      def finish(first, balanced: false, quote_outer: nil, word: false, shell: false)
         return if @text[first...@limit].start_with?('@(', '<<', '|', '>')
 
-        reset(first, outer_quote: outer_quote, word: word, shell: shell)
+        reset(first, quote_outer: quote_outer, word: word, shell: shell)
         walk(balanced)
       end
 
-      def reset(first, outer_quote: nil, word: false, shell: false)
+      def reset(first, quote_outer: nil, word: false, shell: false)
         @index = first
         @stack = []
         @quote = nil
-        @outer_quote = outer_quote
+        @quote_outer = quote_outer
         @word = word || shell
         @shell = shell
       end
@@ -37,7 +37,7 @@ module ProjectTools
       end
 
       def end_offset
-        @index if closed? && @index <= @limit && !@outer_quote
+        @index if closed? && @index <= @limit && !@quote_outer
       end
 
       def closed?
@@ -84,7 +84,7 @@ module ProjectTools
 
       def terminator?(char)
         separators = @shell ? ";\r\n|&<>" : ",;\r\n"
-        @stack.empty? && (char == @outer_quote || separators.include?(char) || (@word && char.match?(/[ \t]/)))
+        @stack.empty? && (char == @quote_outer || separators.include?(char) || (@word && char.match?(/[ \t]/)))
       end
 
       def opening(char)

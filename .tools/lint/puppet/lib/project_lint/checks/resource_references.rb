@@ -12,12 +12,12 @@ module ProjectLint
     module ResourceReferences
       # Describe reference spans and decide whether their titles can be rewritten safely.
       class ReferenceEdit
-        def initialize(check, references, relationship, wrapper, safe_merge:)
+        def initialize(check, references, relationship, wrapper, merge_safe:)
           @check = check
           @references = references
           @relationship = relationship
           @wrapper = wrapper
-          @safe_merge = safe_merge
+          @merge_safe = merge_safe
           @titles = references.flat_map(&:keys)
           prepare_anchors(references, wrapper)
         end
@@ -27,8 +27,8 @@ module ProjectLint
             start = @check.reference_position(reference)
             [start, @check.reference_closing(start.next_code_token)]
           end
-          @outer_opening = @check.reference_position(wrapper) if wrapper
-          @outer_closing = @check.reference_closing(outer_opening) if wrapper
+          @wrapper_opening = @check.reference_position(wrapper) if wrapper
+          @wrapper_closing = @check.reference_closing(wrapper_opening) if wrapper
         end
 
         def literal?
@@ -66,7 +66,7 @@ module ProjectLint
         end
 
         def fixable?
-          @relationship && @safe_merge && safe_span? && (!change_titles? || movable_titles?)
+          @relationship && @merge_safe && safe_span? && (!change_titles? || movable_titles?)
         end
 
         def edit
@@ -94,7 +94,7 @@ module ProjectLint
           text
         end
 
-        attr_reader :occurrences, :outer_opening, :outer_closing
+        attr_reader :occurrences, :wrapper_opening, :wrapper_closing
 
         def first
           occurrences.first.first
@@ -109,11 +109,11 @@ module ProjectLint
         end
 
         def span_first
-          outer_opening || first
+          wrapper_opening || first
         end
 
         def span_last
-          return outer_closing || closing unless occurrences.length > 1 && !outer_opening
+          return wrapper_closing || closing unless occurrences.length > 1 && !wrapper_opening
 
           @check.trailing_reference_tokens(closing).last || closing
         end
@@ -128,7 +128,7 @@ module ProjectLint
 
         def anchors
           { first: first, opening: opening, closing: closing, occurrences: occurrences,
-            outer_opening: outer_opening, outer_closing: outer_closing }
+            wrapper_opening: wrapper_opening, wrapper_closing: wrapper_closing }
         end
       end
 
@@ -141,8 +141,8 @@ module ProjectLint
         ast.each_node(Ast::M::AccessExpression) { |node, parents| inspect_single_reference(node, parents) }
       end
 
-      def inspect_references(references, relationship, wrapper = nil, safe_merge: true)
-        plan = ReferenceEdit.new(self, references, relationship, wrapper, safe_merge: safe_merge)
+      def inspect_references(references, relationship, wrapper = nil, merge_safe: true)
+        plan = ReferenceEdit.new(self, references, relationship, wrapper, merge_safe: merge_safe)
         return unless plan.needed?
 
         @fixes << plan.edit
@@ -250,7 +250,7 @@ module ProjectLint
           group = entries.map(&:first)
           relationship = relationship_context?(node, parents)
           wrapper = reference_wrapper(node, parents, entries, relationship)
-          inspect_references(group, relationship, wrapper, safe_merge: safe_merge?(node, entries))
+          inspect_references(group, relationship, wrapper, merge_safe: safe_merge?(node, entries))
           # AST equality ignores source positions; use occurrence identity.
           group.each { |reference| @handled[reference] = true }
         end
@@ -273,7 +273,7 @@ module ProjectLint
         raise PuppetLint::NoFix unless edit[:fixable]
 
         removals = reference_removals(edit)
-        unwrap_reference(edit) if edit[:outer_opening]
+        unwrap_reference(edit) if edit[:wrapper_opening]
         apply_titles(edit, removals) if edit[:change_titles]
       end
 
@@ -311,15 +311,15 @@ module ProjectLint
 
         def unwrap_shift(edit)
           prefix = line_prefix(edit[:first])
-          indent = line_prefix(edit[:outer_opening])[/\A[ \t]*/]
+          indent = line_prefix(edit[:wrapper_opening])[/\A[ \t]*/]
           prefix.match?(/\A[ \t]*\z/) ? [prefix.length - indent.length, 0].max : 0
         end
 
         def unwrap_reference(edit)
           shift = unwrap_shift(edit)
           unindent_reference(edit, shift) if shift.positive?
-          token_span(edit[:outer_opening], edit[:first])[0...-1].each { |token| remove_token(token) }
-          token_span(edit[:closing], edit[:outer_closing])[1..].each { |token| remove_token(token) }
+          token_span(edit[:wrapper_opening], edit[:first])[0...-1].each { |token| remove_token(token) }
+          token_span(edit[:closing], edit[:wrapper_closing])[1..].each { |token| remove_token(token) }
         end
 
         def unindent_reference(edit, shift)
@@ -340,7 +340,7 @@ module ProjectLint
         end
 
         def render_titles(edit, closing, ordered)
-          multiline = edit[:opening].line != (edit[:outer_opening] ? edit[:closing] : closing).line
+          multiline = edit[:opening].line != (edit[:wrapper_opening] ? edit[:closing] : closing).line
           indent = line_prefix(edit[:opening])[/\A[ \t]*/]
           separator = multiline ? ",\n#{indent}  " : ', '
           replacement = separated_titles(ordered, separator)

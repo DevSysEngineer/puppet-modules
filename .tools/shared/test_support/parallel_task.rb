@@ -22,7 +22,7 @@ module ProjectTools
       return yield if native_only?
 
       plan = ParallelPlan.new(@task.file_list.to_a, jobs: @jobs, groups: @groups)
-      return yield if plan.effective_jobs <= 1
+      return yield if plan.jobs_effective <= 1
 
       runner = ParallelRunner.new(plan, command: command, options: @options, name: @task.name)
       runner.software = @software

@@ -35,10 +35,10 @@ class CatalogDiscoveryErrorsTest < Minitest::Test
 
   def prepare_mixed_modules
     module_inputs('broken', code: "notify { 'duplicate': } notify { 'duplicate': }")
-    no_facts = module_inputs('no_facts')
-    FileUtils.remove_entry(File.join(no_facts, 'tests', 'facts'))
-    no_manifests = module_inputs('no_manifests')
-    FileUtils.remove_entry(File.join(no_manifests, 'tests', 'manifests'))
+    module_without_facts = module_inputs('no_facts')
+    FileUtils.remove_entry(File.join(module_without_facts, 'tests', 'facts'))
+    module_without_manifests = module_inputs('no_manifests')
+    FileUtils.remove_entry(File.join(module_without_manifests, 'tests', 'manifests'))
     module_inputs('valid')
   end
 

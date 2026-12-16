@@ -39,8 +39,8 @@ module ProjectTools
     end
 
     def start_console
-      scope = "#{@name} | #{@plan.files.size} files | #{@plan.groups.size} groups | #{@plan.effective_jobs} workers"
-      scope += " (#{@plan.requested_jobs} requested)" if @plan.effective_jobs != @plan.requested_jobs
+      scope = "#{@name} | #{@plan.files.size} files | #{@plan.groups.size} groups | #{@plan.jobs_effective} workers"
+      scope += " (#{@plan.jobs_requested} requested)" if @plan.jobs_effective != @plan.jobs_requested
       @console = Shared::Console.new('Tool tests', scope: scope, software: software)
     end
 
@@ -87,7 +87,7 @@ module ProjectTools
       loop do
         @signals.forward(@workers)
         @workers.each do |worker|
-          @console.advance(unit: 'worker batches', total: @plan.effective_jobs) if worker.reap?
+          @console.advance(unit: 'worker batches', total: @plan.jobs_effective) if worker.reap?
         end
         break if @workers.all?(&:status)
 
@@ -104,7 +104,7 @@ module ProjectTools
         paths = @results.accept(worker.config, worker.status)
         @results.publish(paths, @destination) if @destination
       end
-      @results.errors << 'Not all selected worker batches started.' if @workers.size != @plan.effective_jobs
+      @results.errors << 'Not all selected worker batches started.' if @workers.size != @plan.jobs_effective
       @results.errors << "Interrupted by #{@signals.first}." if @signals.interrupted?
     end
   end

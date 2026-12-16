@@ -106,14 +106,14 @@ module ProjectTools
       end
 
       def check(path, version, prefix)
-        expected_name = "#{prefix}-#{File.basename(File.dirname(path))}" if prefix
-        data = read_metadata(path, version, expected_name)
+        name_expected = "#{prefix}-#{File.basename(File.dirname(path))}" if prefix
+        data = read_metadata(path, version, name_expected)
         return unless data
 
-        add(path, "name: expected #{expected_name}") if prefix && data['name'] != expected_name
+        add(path, "name: expected #{name_expected}") if prefix && data['name'] != name_expected
         mismatch = ProjectVersion.mismatch(data['version'], version)
         add(path, mismatch) if mismatch
-        RootMetadata.new(data, version: version, name: expected_name).module_problems.each do |message|
+        RootMetadata.new(data, version: version, name: name_expected).module_problems.each do |message|
           add(path, message)
         end
       end

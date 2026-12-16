@@ -99,7 +99,7 @@ module ProjectTools
         parser = bounds
         quote = Context.enclosing_quote(@text, first, start: @region.first)
         shell = @shell_context&.code?(first) && !quote
-        last = parser.finish(first, outer_quote: quote, word: word, shell: shell)
+        last = parser.finish(first, quote_outer: quote, word: word, shell: shell)
         return unless last && last > first
         return if !shell && ambiguous_continuation?(first, last, parser)
 

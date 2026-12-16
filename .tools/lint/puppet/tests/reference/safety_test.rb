@@ -56,7 +56,7 @@ class ReferenceSafetyTest < Minitest::Test
                "Notify['target'] -> Package['a', 'z'] # Keep the outer explanation.\n")
   end
 
-  OBSERVABLE_VALUES = [
+  VALUES_OBSERVABLE = [
     "$refs = [Package['z'], Package['a']]\n", "$refs = File['z', 'a']\n", "$first = File['z', 'a'][0]\n",
     "example::call(File['z', 'a'])\n",
     "$refs = Notify['target'] -> [File['z'], File['a']]\n",
@@ -70,6 +70,6 @@ class ReferenceSafetyTest < Minitest::Test
   ].freeze
 
   def test_ordinary_values_and_observable_relationship_results_are_not_rewritten
-    OBSERVABLE_VALUES.each { |code| assert_preserved(code, [:warning], review: true) }
+    VALUES_OBSERVABLE.each { |code| assert_preserved(code, [:warning], review: true) }
   end
 end

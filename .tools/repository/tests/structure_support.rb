@@ -33,12 +33,12 @@ module RepositoryStructureSupport
   end
 
   def executable_errors(root, path)
-    full_path = File.join(root, path)
-    return ["Missing CLI executable: #{path}"] unless File.file?(full_path)
+    cli_path = File.join(root, path)
+    return ["Missing CLI executable: #{path}"] unless File.file?(cli_path)
 
     errors = []
-    errors << "Expected mode 0755: #{path}" unless (File.stat(full_path).mode & 0o7777) == 0o755
-    errors << "Expected Ruby shebang: #{path}" unless File.open(full_path, &:gets).to_s.chomp == '#!/usr/bin/env ruby'
+    errors << "Expected mode 0755: #{path}" unless (File.stat(cli_path).mode & 0o7777) == 0o755
+    errors << "Expected Ruby shebang: #{path}" unless File.open(cli_path, &:gets).to_s.chomp == '#!/usr/bin/env ruby'
     errors
   end
 

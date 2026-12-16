@@ -74,8 +74,8 @@ class BranchSizeTest < Minitest::Test
     assert_empty findings(valid, 'project_positive_flow')
     reversed = 'if $first { $one = 1 } elsif $second { $one = 2; $two = 3 } else { $one = 4 }'
     assert_equal([:warning], finding_kinds(reversed, 'project_positive_flow'))
-    final_else = 'if $first { $one = 1; $two = 2; $three = 3 } elsif $second { $one = 4 } else { $one = 5; $two = 6 }'
-    problems = findings(final_else, 'project_positive_flow')
+    else_longer = 'if $first { $one = 1; $two = 2; $three = 3 } elsif $second { $one = 4 } else { $one = 5; $two = 6 }'
+    problems = findings(else_longer, 'project_positive_flow')
     assert_equal([:warning], problems.map { |problem| problem[:kind] })
     assert_includes problems.first[:message], 'elsif priority'
     assert_empty findings('if $first { $one = 1; $two = 2 } elsif $second { $one = 3 }', 'project_positive_flow')

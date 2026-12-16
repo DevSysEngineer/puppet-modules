@@ -150,7 +150,7 @@ module ProjectLint
         names = entry[:keys].map(&:last)
         @incomplete = true if names.empty?
         if uncertain_package?(source, entry, state)
-          @uncertain_packages.concat(names)
+          @packages_uncertain.concat(names)
         elsif installed_state?(state)
           @installed.concat(names)
         end
@@ -185,7 +185,7 @@ module ProjectLint
           @installed.concat(names)
           record_installed_keys(names, class_key)
         else
-          @uncertain_packages.concat(names)
+          @packages_uncertain.concat(names)
         end
       end
 
@@ -385,7 +385,7 @@ module ProjectLint
     def initialize_evidence
       @edges = Hash.new { |hash, key| hash[key] = [] }
       @installed = []
-      @uncertain_packages = []
+      @packages_uncertain = []
       @known = []
       @unresolved = []
       @overridden = []
@@ -443,7 +443,7 @@ module ProjectLint
 
     def path_status(package)
       preceding = prerequisites(target)
-      installed = @installed.include?(package) && !@uncertain_packages.include?(package)
+      installed = @installed.include?(package) && !@packages_uncertain.include?(package)
       uncertain = uncertain?(package, preceding)
       return uncertain ? :review_installation : :missing_installation unless installed
       return :installed_and_ordered if preceding.include?(['package', package]) && !overridden?(preceding)
@@ -452,7 +452,7 @@ module ProjectLint
     end
 
     def uncertain?(package, preceding)
-      @incomplete || @uncertain_packages.include?(package) || unresolved?(preceding) || overridden?(preceding) ||
+      @incomplete || @packages_uncertain.include?(package) || unresolved?(preceding) || overridden?(preceding) ||
         preceding.any? { |key| !@known.include?(key) && key != ['package', package] }
     end
 

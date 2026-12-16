@@ -59,13 +59,13 @@ module ProjectLint
 
     # Prove each relevant alternative using the same installation and relationship analysis.
     module BranchAnalysis
-      MAX_STATES = 128
+      STATES_MAXIMUM = 128
       INSTALLATION_FAILURES = %i[missing_installation review_installation].freeze
 
       def status(package)
         pending = [nil]
         results = []
-        MAX_STATES.times do
+        STATES_MAXIMUM.times do
           break if pending.empty?
 
           graph = pending.last ? dup.build(pending.pop) : tap { pending.pop }

@@ -75,8 +75,8 @@ class VariableOpeningsTest < Minitest::Test
   def assert_lambda_boundaries(code)
     matching = code.sub('String($timeout)', 'stdlib::shell_escape($timeout)')
     ['stdlib::shell_escape($config)', 'stdlib::shell_escape($timeout)'].each do |call|
-      with_lambda = matching.sub(call, "#{call} |$item| { $item }")
-      refute_includes findings(with_lambda, 'project_variable_sections').first[:message], 'section at line'
+      source_with_lambda = matching.sub(call, "#{call} |$item| { $item }")
+      refute_includes findings(source_with_lambda, 'project_variable_sections').first[:message], 'section at line'
     end
   end
 end

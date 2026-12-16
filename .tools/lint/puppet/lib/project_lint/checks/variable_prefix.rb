@@ -33,7 +33,7 @@ module ProjectLint
 
       def rename_tokens(uses, candidate)
         @positions ||= token_positions
-        @known_names ||= variable_names
+        @names_by_token ||= variable_names
         uses.map do |node|
           original = node.expr.value
           piece = @positions[[node.line, node.pos]]
@@ -54,7 +54,7 @@ module ProjectLint
         changes.each do |piece, _original, replacement|
           piece.raw = "$#{replacement}" if piece.raw
           piece.value = replacement
-          @known_names[piece] = replacement
+          @names_by_token[piece] = replacement
         end
       end
 
@@ -72,7 +72,7 @@ module ProjectLint
       def new_reference?(original, replacement)
         names = [original, replacement].map { |name| name.split('::').last }
         tokens.any? do |piece|
-          VARIABLE_TYPES.include?(piece.type) && @known_names[piece] != piece.value &&
+          VARIABLE_TYPES.include?(piece.type) && @names_by_token[piece] != piece.value &&
             names.include?(piece.value.split('::').last)
         end
       end

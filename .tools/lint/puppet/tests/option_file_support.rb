@@ -18,7 +18,7 @@ module OptionFileSupport
   end
 
   def personal_options
-    { directory: @directory, env: @personal_environment }
+    { directory: @directory, env: @environment_personal }
   end
 
   def prepare_personal_configuration
@@ -29,7 +29,7 @@ module OptionFileSupport
     write_file('system.rc', "--no-double_quoted_strings-check\n")
     write_file('personal.rc', "--fix\n--no-140chars-check\n")
     hook = write_file('option_files.rb', File.read(File.join(__dir__, 'cli/fixtures/option_files.rb')))
-    @personal_environment = { 'SYNTHETIC_LINT_CONFIG_ROOT' => @directory,
+    @environment_personal = { 'SYNTHETIC_LINT_CONFIG_ROOT' => @directory,
                               'RUBYOPT' => [ENV.fetch('RUBYOPT', nil), "-r#{hook}"].compact.join(' ') }
   end
 

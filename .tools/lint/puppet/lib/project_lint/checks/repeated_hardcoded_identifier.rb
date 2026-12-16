@@ -153,7 +153,7 @@ module ProjectLint
 
         def newly_introduced_names
           tokens.filter_map do |piece|
-            piece.value if %i[VARIABLE UNENC_VARIABLE].include?(piece.type) && !@known_pieces.key?(piece)
+            piece.value if %i[VARIABLE UNENC_VARIABLE].include?(piece.type) && !@pieces_known.key?(piece)
           end
         end
       end
@@ -204,7 +204,7 @@ module ProjectLint
           index = tokens.index(anchor)
           declaration.each_with_index do |piece, offset|
             add_token(index + offset, piece)
-            @known_pieces[piece] = true
+            @pieces_known[piece] = true
           end
         end
 
@@ -237,8 +237,8 @@ module ProjectLint
         @positions = token_positions
         @comments = section_starts
         @strings = {}.compare_by_identity
-        @known_pieces = {}.compare_by_identity
-        tokens.each { |piece| @known_pieces[piece] = true }
+        @pieces_known = {}.compare_by_identity
+        tokens.each { |piece| @pieces_known[piece] = true }
         collect_names
       end
 
@@ -264,11 +264,11 @@ module ProjectLint
         live = tokens.map(&:to_manifest).join
         return false if live == manifest_lines.join("\n")
 
-        if @reviewed_source != live
-          @remaining_names = RepeatedIdentifier.new(Ast.new(live)).groups.map(&:value)
-          @reviewed_source = live
+        if @source_reviewed != live
+          @names_remaining = RepeatedIdentifier.new(Ast.new(live)).groups.map(&:value)
+          @source_reviewed = live
         end
-        !@remaining_names.include?(group.value)
+        !@names_remaining.include?(group.value)
       rescue Puppet::ParseError
         false
       end
@@ -291,7 +291,7 @@ module ProjectLint
 
       def apply_replacement(edit, plan)
         replace_tokens(edit.first, edit.last, plan.last)
-        plan.last.each { |piece| @known_pieces[piece] = true }
+        plan.last.each { |piece| @pieces_known[piece] = true }
         edit.accept(*plan)
       end
 

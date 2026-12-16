@@ -8,7 +8,7 @@ class CliConfigurationTest < Minitest::Test
   include LintCliSupport
   include OptionFileSupport
 
-  EXPECTED_CHECKS = %w[140chars documentation parameter_order selector_inside_resource
+  CHECKS_EXPECTED = %w[140chars documentation parameter_order selector_inside_resource
                        single_quote_string_with_variables class_inherits_from_params_class project_arrays
                        project_class_check_reuse project_comment_spacing project_documentation project_files
                        project_if_sections project_interface_calls project_layout project_monitoring_backend
@@ -36,7 +36,7 @@ class CliConfigurationTest < Minitest::Test
     refute_match(/--only-checks\b/, File.read('.puppet-lint.rc'))
     assert PuppetLint.configuration.puppet_url_without_modules_enabled?
     enabled = enabled_checks
-    EXPECTED_CHECKS.each do |check|
+    CHECKS_EXPECTED.each do |check|
       assert_includes enabled, check.to_sym
     end
     assert_cli_success('--list-checks')

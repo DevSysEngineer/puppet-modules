@@ -12,7 +12,7 @@ module ProjectLint
 
       def initialize(rules, path)
         @commands = Commands.new(rules)
-        @next_line = 1
+        @line_next = 1
         @approved = rules.approvals.select { |item| item['file'] == path }.to_h { |item| [item['function'], item] }
         @errors = []
       end
@@ -31,9 +31,9 @@ module ProjectLint
 
       def statements(lines)
         until lines.empty?
-          number = @next_line
+          number = @line_next
           line = lines.shift.strip
-          @next_line += 1
+          @line_next += 1
           comment = line.start_with?('#')
           line = continuation(line, lines) unless comment
           process(line, number, comment)
@@ -45,7 +45,7 @@ module ProjectLint
       def continuation(line, lines)
         while line.end_with?('\\') && !lines.empty?
           line = line.delete_suffix('\\') + lines.shift.rstrip
-          @next_line += 1
+          @line_next += 1
         end
         line
       end
@@ -55,7 +55,7 @@ module ProjectLint
         return unless delimiter
 
         until lines.empty?
-          @next_line += 1
+          @line_next += 1
           return if lines.shift == delimiter
         end
         problem(number, 'unterminated literal heredoc')

@@ -6,7 +6,7 @@ require_relative 'test_helper'
 class LoadingTest < Minitest::Test
   include LintTestSupport
 
-  BROKEN_CHECK = <<~RUBY
+  CHECK_BROKEN = <<~RUBY
     require 'project_lint'
     PuppetLint.new_check(:synthetic_failure) do
       include ProjectLint::AstCheck
@@ -33,7 +33,7 @@ class LoadingTest < Minitest::Test
   end
 
   def test_programming_errors_propagate_instead_of_becoming_clean_results
-    output, errors, status = Open3.capture3(RbConfig.ruby, '-e', BROKEN_CHECK)
+    output, errors, status = Open3.capture3(RbConfig.ruby, '-e', CHECK_BROKEN)
     refute status.success?
     assert_includes output + errors, 'synthetic programming failure'
   end

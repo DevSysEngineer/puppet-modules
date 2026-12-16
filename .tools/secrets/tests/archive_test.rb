@@ -75,7 +75,7 @@ class SecretsArchiveTest < SecretsTest
     path = write('large.gz', gzip('x' * (ProjectTools::Secrets::Scanner::MAX_BYTES + 1)))
     scan(path)
     assert_equal 2, @status.exitstatus
-    entries = (0..ProjectTools::Secrets::Archive::MAX_MEMBERS).to_h { |index| ["member-#{index}", 'x'] }
+    entries = (0..ProjectTools::Secrets::Archive::MEMBERS_MAXIMUM).to_h { |index| ["member-#{index}", 'x'] }
     path = write('many.tar', tar(entries))
     scan(path)
     assert_equal 2, @status.exitstatus

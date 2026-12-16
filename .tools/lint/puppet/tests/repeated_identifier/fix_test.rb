@@ -66,8 +66,8 @@ class RepeatedIdentifierFixTest < Minitest::Test
   def test_scope_ownership_and_an_overridable_default
     body = "  package { 'orders-worker': }\n  notice('orders-worker')\n"
     code = "class alpha (String $given = 'orders-worker') {\n#{body}}\nclass beta {\n#{body}}\n"
-    fixed_body = "  $package_name = 'orders-worker'\n\n#{body.gsub("'orders-worker'", '$package_name')}"
-    assert_fix(code, code.gsub(body, fixed_body), count: 2)
+    body_fixed = "  $package_name = 'orders-worker'\n\n#{body.gsub("'orders-worker'", '$package_name')}"
+    assert_fix(code, code.gsub(body, body_fixed), count: 2)
   end
 
   def test_multiple_groups_share_an_interpolated_string

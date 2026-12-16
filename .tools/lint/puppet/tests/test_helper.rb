@@ -31,13 +31,13 @@ module LintTestSupport
   def with_configuration(rules, fix)
     configuration = PuppetLint.configuration
     enabled = configuration.checks.to_h { |rule| [rule, configuration.public_send("#{rule}_enabled?")] }
-    previous_fix = configuration.fix
+    fix_previous = configuration.fix
     apply_checks(configuration.checks.to_h { |rule| [rule, rules.map(&:to_sym).include?(rule)] }) if rules
     configuration.fix = fix
     yield
   ensure
     apply_checks(enabled)
-    configuration.fix = previous_fix
+    configuration.fix = fix_previous
   end
 
   def apply_checks(enabled)

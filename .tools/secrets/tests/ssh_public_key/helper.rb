@@ -9,8 +9,8 @@ class SecretsSshPublicKeyTestCase < SecretsSessionTestCase
   def setup
     super
     @algorithm = 'ssh-ed25519'
-    public_bytes = OpenSSL::PKey.generate_key('ED25519').public_to_der.byteslice(-32, 32)
-    @encoded = Base64.strict_encode64([@algorithm.bytesize].pack('N') + @algorithm + [32].pack('N') + public_bytes)
+    public_key_bytes = OpenSSL::PKey.generate_key('ED25519').public_to_der.byteslice(-32, 32)
+    @encoded = Base64.strict_encode64([@algorithm.bytesize].pack('N') + @algorithm + [32].pack('N') + public_key_bytes)
     @comment = "synthetic-owner-#{SecureRandom.hex(8)}"
     @option = "synthetic-command-#{SecureRandom.hex(8)}"
     @record = "command=\"#{@option}\",restrict #{@algorithm} #{@encoded} #{@comment}"

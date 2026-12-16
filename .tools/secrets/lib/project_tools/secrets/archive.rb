@@ -11,9 +11,9 @@ module ProjectTools
     class Archive
       include TarArchive
 
-      MAX_EXPANDED = 25 * 1024 * 1024
-      MAX_MEMBERS = 1000
-      MAX_DEPTH = 3
+      BYTES_EXPANDED_MAXIMUM = 25 * 1024 * 1024
+      MEMBERS_MAXIMUM = 1000
+      DEPTH_MAXIMUM = 3
 
       def initialize
         @expanded = 0
@@ -25,7 +25,7 @@ module ProjectTools
       end
 
       def unpack(document, bytes, depth:, &block)
-        return document.error('archive_depth_limit') if depth >= MAX_DEPTH
+        return document.error('archive_depth_limit') if depth >= DEPTH_MAXIMUM
 
         document.coverage = 'archive'
         document.path.match?(/\.(?:gz|tgz)\z/i) ? gzip(document, bytes, &block) : tar(document, bytes, &block)
@@ -35,7 +35,7 @@ module ProjectTools
 
       def account(size)
         @expanded += size
-        raise ArgumentError if @expanded > MAX_EXPANDED
+        raise ArgumentError if @expanded > BYTES_EXPANDED_MAXIMUM
       end
 
       def member(document, name, bytes)
@@ -48,7 +48,7 @@ module ProjectTools
 
       def count_member
         @members += 1
-        raise ArgumentError if @members > MAX_MEMBERS
+        raise ArgumentError if @members > MEMBERS_MAXIMUM
       end
 
       def gzip(document, bytes, &block)

@@ -7,14 +7,14 @@ require 'rubygems/package'
 module ProjectToolsPackageSupport
   ROOT = File.expand_path('../../..', __dir__)
 
-  ISOLATED_VARIABLES = %w[DEBUG RUBYOPT RUBYLIB PROJECT_TOOLS_MODULEPATH PROJECT_METADATA_MODULES_PATH GITHUB_ACTION
+  VARIABLES_ISOLATED = %w[DEBUG RUBYOPT RUBYLIB PROJECT_TOOLS_MODULEPATH PROJECT_METADATA_MODULES_PATH GITHUB_ACTION
                           PUPPETLIB PROJECT_METADATA_PREFIX CODECLIMATE_REPORT_FILE
                           MINITEST_REPORTERS_REPORTS_DIR].freeze
 
   def consumer_environment
     @gem_home = File.join(@project, 'installed gems')
     @env = Bundler.unbundled_env.reject do |key, _|
-      key.start_with?('BUNDLE_') || ISOLATED_VARIABLES.include?(key)
+      key.start_with?('BUNDLE_') || VARIABLES_ISOLATED.include?(key)
     end
   end
 

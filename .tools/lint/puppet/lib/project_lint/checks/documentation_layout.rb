@@ -43,42 +43,42 @@ module ProjectLint
           @previous = nil
           @tag = nil
           @literal = nil
-          @structured_section = false
+          @section_structured = false
           @example_started = false
         end
 
         def prepare_tag
-          @current_tag = @literal ? nil : @text[/\A@(\w+)\b/, 1]
-          reset_section if @current_tag
+          @tag_current = @literal ? nil : @text[/\A@(\w+)\b/, 1]
+          reset_section if @tag_current
           @separator = separator_needed?
-          @tag = @current_tag if @current_tag
-          @tag = nil if @separator && !@current_tag
+          @tag = @tag_current if @tag_current
+          @tag = nil if @separator && !@tag_current
           @tag = nil if summary_overview?
         end
 
         def reset_section
-          @structured_section = false
+          @section_structured = false
           @example_started = false
         end
 
         def separator_needed?
           return false unless @previous && !@previous[:text].strip.empty?
 
-          @current_tag || (@tag == 'summary' && !@text.start_with?(' '))
+          @tag_current || (@tag == 'summary' && !@text.start_with?(' '))
         end
 
         def summary_overview?
           @tag == 'summary' && @previous && @previous[:text].strip.empty? &&
-            !@text.start_with?(' ') && !@current_tag
+            !@text.start_with?(' ') && !@tag_current
         end
 
         def prepare_structure
-          @continuation = !@current_tag && @tag
+          @continuation = !@tag_current && @tag
           @prefix = @continuation ? '  ' : ''
           @content = @text.lstrip
           fence = @content[/\A(`{3,}|~{3,})/, 1]
-          @structured_section ||= structured_content?(fence)
-          @structured = @literal || @structured_section || @text.end_with?('  ', '\\')
+          @section_structured ||= structured_content?(fence)
+          @structured = @literal || @section_structured || @text.end_with?('  ', '\\')
           update_fence(fence) if fence
         end
 
@@ -96,10 +96,10 @@ module ProjectLint
 
         def prepare_indentation
           @example = @continuation && @tag == 'example'
-          @wrong_indent = @continuation && !@text.start_with?('  ')
-          @wrong_indent ||= initial_example_indent?
+          @indent_invalid = @continuation && !@text.start_with?('  ')
+          @indent_invalid ||= initial_example_indent?
           @example_started = true if @example
-          @wrong_indent ||= extra_continuation_indent?
+          @indent_invalid ||= extra_continuation_indent?
           @summary_continuation = @continuation && @tag == 'summary'
         end
 
@@ -143,7 +143,7 @@ module ProjectLint
         prepare_tag
         prepare_structure
         prepare_indentation
-        check_example(index, rows) if @current_tag == 'example'
+        check_example(index, rows) if @tag_current == 'example'
         report(@row, 'Keep @summary on one line; move additional explanation to the overview') if @summary_continuation
         format_row
       end
@@ -168,9 +168,9 @@ module ProjectLint
         @replacement = nil
         @messages = []
         @messages << 'Separate Puppet Strings sections with a blank comment line (#)' if @separator
-        @messages << 'Puppet Strings continuation lines must be indented with two spaces' if @wrong_indent
-        @replacement = [@prefix + @content] if @wrong_indent && wrapping_allowed?
-        @replacement = [@text] if @separator && !@wrong_indent
+        @messages << 'Puppet Strings continuation lines must be indented with two spaces' if @indent_invalid
+        @replacement = [@prefix + @content] if @indent_invalid && wrapping_allowed?
+        @replacement = [@text] if @separator && !@indent_invalid
       end
 
       def wrapping_allowed?
@@ -193,7 +193,7 @@ module ProjectLint
           @width = manifest_lines[@row[:line] - 1].length
           @atoms = prose_atoms(@content)
           @row[:exception] = @width > line_width_maximum && unbreakable_row? &&
-                             !%w[summary example].include?(@current_tag)
+                             !%w[summary example].include?(@tag_current)
           message = width_message
           return unless message
 
@@ -221,7 +221,7 @@ module ProjectLint
         end
 
         def wrapping_message
-          case @current_tag
+          case @tag_current
           when 'summary' then 'Shorten @summary and move the full description into the overview'
           when 'example' then 'Keep the @example title on one line and shorten it manually'
           else 'Wrap documentation across comment lines; preserve literal values and example code'
@@ -231,9 +231,9 @@ module ProjectLint
         def wrap_long_row
           return unless @width > documentation_width_preferred && wrapping_allowed?
 
-          if @current_tag == 'param'
+          if @tag_current == 'param'
             wrap_parameter
-          elsif !@current_tag
+          elsif !@tag_current
             wrapped = wrap_prose(@content, @row[:indent].length + 2 + @prefix.length)
             @replacement = wrapped.map { |line| @prefix + line } if wrapped
           end
@@ -308,7 +308,7 @@ module ProjectLint
         # Native insertion at index zero requires an existing preceding token.
         token.value = replacement.shift.value
         index = tokens.index(token)
-        replacement.each_with_index { |new_token, offset| add_token(index + 1 + offset, new_token) }
+        replacement.each_with_index { |token_new, offset| add_token(index + 1 + offset, token_new) }
       end
 
       def fix(problem)

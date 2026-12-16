@@ -99,9 +99,9 @@ module ProjectLint
 
     def check_resource_body_indent(body, opening, base)
       title, title_end = expression_span(body.title)
-      separate_title = title.line > opening.line
-      check_resource_indent(title, base + 2) if separate_title
-      width = base + (separate_title || title_end.line > title.line ? 4 : 2)
+      title_separate = title.line > opening.line
+      check_resource_indent(title, base + 2) if title_separate
+      width = base + (title_separate || title_end.line > title.line ? 4 : 2)
       body.operations.each { |operation| check_resource_indent(expression_span(operation).first, width) }
     end
 

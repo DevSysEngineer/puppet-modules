@@ -7,7 +7,7 @@ require 'project_tools/dependencies/openvox_adapter'
 class DependencyIsolationTest < Minitest::Test
   include DependencyTestSupport
 
-  CONFIGURED_SCAN = <<~RUBY
+  SCAN_CONFIGURED = <<~RUBY
     require 'puppet'
     Puppet.initialize_settings(['--config', ARGV.shift], true, false)
     raise 'Synthetic configuration was not loaded' unless Puppet[:basemodulepath] == ARGV.shift
@@ -27,7 +27,7 @@ class DependencyIsolationTest < Minitest::Test
   def scan_with_personal_configuration
     config = File.join(@project, 'puppet.conf')
     File.write(config, "[main]\nbasemodulepath = #{@second}\n")
-    output, errors, status = Open3.capture3(@env, RbConfig.ruby, '-e', CONFIGURED_SCAN,
+    output, errors, status = Open3.capture3(@env, RbConfig.ruby, '-e', SCAN_CONFIGURED,
                                             config, @second, '--junit', @report, chdir: @project)
     assert_equal 0, status.exitstatus, output + errors
     assert_equal '0', read_suite.attributes['failures']

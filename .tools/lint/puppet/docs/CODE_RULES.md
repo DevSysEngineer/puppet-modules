@@ -14,6 +14,7 @@ De [linthandleiding](../README.md) beschrijft het gebruik, de installatie, de co
 - [Algemene ontwerpregels](#algemene-ontwerpregels)
   - [Gelijk gedrag in één implementatie onderhouden](#gelijk-gedrag-in-één-implementatie-onderhouden)
   - [Verantwoordelijkheden en interfaces afbakenen](#verantwoordelijkheden-en-interfaces-afbakenen)
+  - [Variabelen en instellingen op onderwerp benoemen](#variabelen-en-instellingen-op-onderwerp-benoemen)
 - [Basisopmaak](#basisopmaak)
   - [Twee spaties per inspringniveau](#twee-spaties-per-inspringniveau)
   - [Inhoud direct na een openingsaccolade beginnen](#inhoud-direct-na-een-openingsaccolade-beginnen)
@@ -179,6 +180,52 @@ Volg de gegevensstroom van iedere ingang via de verwerking naar het resultaat. C
 **Verificatie**
 
 Vergelijk de scenario's en controleer de interfaces met hun werkelijke aanroepers volgens de [hergebruikreview](../../../../CONTRIBUTING.md#hergebruik-en-samenhang). Bij tooling hoort daar de [integratiereview](../../../README.md#verantwoordelijkheden-en-integratie-reviewen) bij. De documentatiecontracttests bewaken structuur en verwijzingen; de inhoudelijke eigendomsbeslissing blijft handmatig.
+
+### Variabelen en instellingen op onderwerp benoemen
+
+**Norm**
+
+Begin de naam met het onderwerp. Houd een samengesteld begrip bij elkaar en zet een grens, toestand of andere nadere aanduiding erachter. Gebruik voor dezelfde grootheid steeds hetzelfde begin, zoals `jobs_requested` en `jobs_effective`. Volg de schrijfwijze van de taal, bijvoorbeeld `depth_maximum` voor een Ruby-variabele en `DEPTH_MAXIMUM` voor een constante.
+
+**Herkomst**
+
+Projectregel
+
+**Toepassingsgebied**
+
+Alle eigen code en configuratie, inclusief tools, scripts, CI en tests. Pas dit toe op variabelen, parameters, constanten, instellingen en gegenereerde namen. Voor [Puppet-parameters](#parameternamen-op-onderwerp-kiezen) gelden ook de taalspecifieke afspraken.
+
+**Detectiegrenzen**
+
+De betekenis bepaalt waar het onderwerp eindigt. Een vaste lijst van woorddelen kan dat onderscheid niet betrouwbaar maken.
+
+**Toegestane uitzonderingen**
+
+Behoud namen die een externe interface voorschrijft, zoals opties van een afhankelijkheid of omgevingsvariabelen van het CI-platform. Behandel het hernoemen van een gepubliceerde instelling als een interfacewijziging en beoordeel eerst de gevolgen voor afnemers.
+
+**Onjuist voorbeeld**
+
+*Handmatig reviewscenario*
+
+Een tool gebruikt `maximum_queue_size` en `minimum_queue_size` voor twee grenzen van dezelfde wachtrijgrootte. De namen staan daardoor bij het alfabetisch sorteren tussen de grenzen van andere instellingen.
+
+**Correct voorbeeld**
+
+*Handmatig reviewscenario*
+
+De tool gebruikt `queue_size_maximum` en `queue_size_minimum`. Wie op `queue_size` zoekt, vindt beide grenzen bij elkaar.
+
+**Grensgevallen**
+
+In `public_key_bytes` hoort `public` bij `public_key`. Beoordeel namen van functies en methoden op de handeling of vraag die ze uitdrukken.
+
+**Handmatige review**
+
+Vergelijk verwante namen van invoer tot uitvoer. Controleer bij hernoemen ook aanroepers, benoemde argumenten, shellverwijzingen, schema's, voorbeelden en tests. Onderscheid interne variabelen van sleutels in configuratie, rapporten en berichten tussen processen.
+
+**Verificatie**
+
+Controleer de aanroepers en het afgesproken invoer- en uitvoerformaat volgens het [testbeleid](../../../../TESTS.md#testbeleid-en-validatie) en bij tooling de [integratiereview](../../../README.md#verantwoordelijkheden-en-integratie-reviewen). De documentatiecontracttests bewaken de vindbaarheid van deze regel. De naamkeuze zelf vraagt handmatige review.
 
 ## Basisopmaak
 
@@ -1555,7 +1602,7 @@ Vergelijk de voorbeelden met de norm en voer de beschreven handmatige controles 
 
 **Norm**
 
-Kies namen in snake_case die beginnen met het onderwerp, gevolgd door de nadere aanduiding: bijvoorbeeld `bandwidth_max`, `p95_warning` of `secret_key_fallback`. Een naam die met een cijfer begint is alleen bruikbaar als dat op alle ondersteunde runtimes is getest.
+Kies namen in snake_case met [het onderwerp voorop](#variabelen-en-instellingen-op-onderwerp-benoemen), bijvoorbeeld `bandwidth_max`, `p95_warning` of `secret_key_fallback`. Een naam die met een cijfer begint is alleen bruikbaar als dat op alle ondersteunde runtimes is getest.
 
 **Herkomst**
 

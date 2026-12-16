@@ -22,6 +22,7 @@ class GuideStructureTest < Minitest::Test
   RULE_OWNERS = {
     'docs/CODE_RULES.md' => ['Gelijk gedrag in één implementatie onderhouden',
                              'Verantwoordelijkheden en interfaces afbakenen',
+                             'Variabelen en instellingen op onderwerp benoemen',
                              'Inhoud direct na een openingsaccolade beginnen',
                              'Herhaalde resourceorkestratie in defined types delen',
                              'Prerequisites van ordering onderscheiden',

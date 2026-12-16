@@ -9,7 +9,7 @@ class PackageGraphTest < Minitest::Test
   RULE = :project_exec_packages
   COMMAND = "exec { 'example': command => 'curl --version', require => Package['curl'] }"
   PARENT = "class example { stdlib::ensure_packages('curl') }\n"
-  NESTED_CONSUMER = <<~PUPPET
+  CONSUMER_NESTED = <<~PUPPET
     define example::%<name>s {
       if defined(Class['example']) {
         if $enabled {
@@ -83,7 +83,7 @@ class PackageGraphTest < Minitest::Test
   end
 
   def test_nested_consumers_reuse_parent_packages_but_keep_their_own_ordering
-    consumers = %w[first second].map { |name| format(NESTED_CONSUMER, name: name) }.join
+    consumers = %w[first second].map { |name| format(CONSUMER_NESTED, name: name) }.join
     assert_clean_passes(PARENT + consumers)
     unordered = consumers.sub(", require => Package['curl']", '')
     problems = findings(PARENT + unordered)

@@ -1172,6 +1172,8 @@ Bij tooltests presenteert de gedeelde testreporter deze informatie eenmaal aan h
 
 Volg bij onderhoud de [gezamenlijke ontwikkelwerkwijze](../CONTRIBUTING.md) en het [repositorybrede testbeleid](../TESTS.md). Deze onderhoudsroute geldt ook voor integratie in de root-Gemfile, het Rakefile, `.github/` en consumervoorbeelden. Lees daarna de README van ieder geraakt component; bij een gedeelde interface ook de contracten van de werkelijke afnemers. De [algemene ontwerpregels](lint/puppet/docs/CODE_RULES.md#algemene-ontwerpregels) gelden voor ieder component.
 
+Controleer in elk component de [naamgeving van variabelen en instellingen](lint/puppet/docs/CODE_RULES.md#variabelen-en-instellingen-op-onderwerp-benoemen). Volg de namen door de implementatie, gedeelde helpers, CI en tests tot aan de interface die afnemers gebruiken.
+
 | Component | Onderhoud en verificatie |
 | --- | --- |
 | Lint | [Checks, architectuur, veilige autofix en documentatie](lint/puppet/README.md#linter-ontwikkelen-en-testen). |

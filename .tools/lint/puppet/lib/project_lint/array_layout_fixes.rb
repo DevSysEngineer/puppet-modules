@@ -23,10 +23,10 @@ module ProjectLint
       part.raw = restore_endings(part.raw, part.line, lines) if part.respond_to?(:raw)
     end
 
-    def restore_endings(value, first_line, lines)
+    def restore_endings(value, line_number, lines)
       return value unless value.is_a?(String) && value.include?("\n")
 
-      line = first_line - 1
+      line = line_number - 1
       value.gsub(/\r?\n/) do
         ending = lines[line]&.end_with?("\r\n") ? "\r\n" : "\n"
         line += 1

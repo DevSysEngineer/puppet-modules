@@ -125,30 +125,30 @@ module ProjectLint
           return false unless left[:scope].equal?(right[:scope])
           return false unless left[:type] == right[:type]
 
-          left_names = left[:names].uniq
-          right_names = right[:names].uniq
-          return true if left_names.sort == right_names.sort
+          names_left = left[:names].uniq
+          names_right = right[:names].uniq
+          return true if names_left.sort == names_right.sort
 
-          declaration_overlap?(left, right, left_names, right_names)
+          declaration_overlap?(left, right, names_left, names_right)
         end
 
-        def declaration_overlap?(left, right, left_names, right_names)
+        def declaration_overlap?(left, right, names_left, names_right)
           return false if declares?(left) == declares?(right)
-          return true if declares?(left) && (left_names - right_names).empty?
-          return true if declares?(right) && (right_names - left_names).empty?
+          return true if declares?(left) && (names_left - names_right).empty?
+          return true if declares?(right) && (names_right - names_left).empty?
 
-          near_match?(left_names, right_names)
+          near_match?(names_left, names_right)
         end
 
         def declares?(entry)
           entry[:uses].any? { |use| use[:kind] != :reference }
         end
 
-        def near_match?(left_names, right_names)
-          common = (left_names & right_names).length
+        def near_match?(names_left, names_right)
+          common = (names_left & names_right).length
           threshold = lint_rules.overlap
           common >= threshold.fetch('common_items_minimum') &&
-            common * 100 >= [left_names.length, right_names.length].max * threshold.fetch('overlap_percentage_minimum')
+            common * 100 >= [names_left.length, names_right.length].max * threshold.fetch('overlap_percentage_minimum')
         end
 
         def installer?(entry)
