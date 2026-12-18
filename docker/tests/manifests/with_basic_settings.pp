@@ -38,11 +38,6 @@ class { 'docker::nextcloud::user_oidc':
   compose_name => $nextcloud_name,
 }
 
-# Enable the AI integration for the existing application.
-class { 'docker::nextcloud::integration_openai':
-  compose_name => $nextcloud_name,
-}
-
 # Attach synthetic object storage to the existing application.
 docker::nextcloud::s3 { 'archive':
   compose_name => $nextcloud_name,

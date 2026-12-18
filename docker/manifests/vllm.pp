@@ -32,7 +32,7 @@
 #
 # @param api_key
 #   Shared Bearer token for enabled APIs, supplied as Sensitive from the consumer's secret store.
-#   Required for present stacks, with exactly 64 hexadecimal characters; absent needs no key.
+#   Present stacks require at least 64 hexadecimal characters. Absent stacks need no key.
 #   Written only to the private Compose environment file.
 #
 # @param client_max_body_size
@@ -186,7 +186,7 @@ define docker::vllm (
         }
 
         # Authentication remains required for every enabled API, including when no reverse proxy is selected.
-        if ($api_key != undef and $api_key.unwrap =~ /\A[0-9a-fA-F]{64}\z/) {
+        if ($api_key != undef and $api_key.unwrap =~ /\A[0-9a-fA-F]{64,}\z/) {
           # A single-service deployment may reuse either host port; only simultaneous listeners need distinct ports.
           if ((!$llm_enabled or !$stt_enabled or $llm_port != $stt_port) and $startup_timeout > $engine_ready_timeout) {
             # Keep listener identity and authentication under their dedicated parameters.
@@ -280,7 +280,7 @@ define docker::vllm (
             fail('docker::vllm requires distinct ports for simultaneous services and startup_timeout greater than engine_ready_timeout.')
           }
         } else {
-          fail('docker::vllm api_key is required for present stacks and must contain exactly 64 hexadecimal characters.')
+          fail('docker::vllm api_key is required for present stacks and must contain at least 64 hexadecimal characters.')
         }
       } else {
         fail('docker::vllm requires at least one image tag and both model and served_model_name for each enabled service.')

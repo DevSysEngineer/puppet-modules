@@ -435,7 +435,7 @@ Declareer eerst Docker en de gedeelde systemd-inrichting. vLLM volgt Dockers GPU
 
 Kies tags volgens de [officiële Docker-handleiding](https://docs.vllm.ai/en/stable/deployment/docker/) en voor de CPU-route de [CPU-handleiding](https://docs.vllm.ai/en/stable/getting_started/installation/cpu/). Controleer vóór uitrol het image-entrypoint (`vllm serve`), de hostarchitectuur en de modelafhankelijkheden voor iedere exacte tag. Tags worden letterlijk gebruikt; de CPU- en CUDA-repositories kunnen verschillende tags hebben. De interface accepteert geen volledige imagereferenties of digests. Docker kiest uit het aangeboden manifest zelf de architectuur, zonder afgedwongen emulatie.
 
-Lever één willekeurig token van 64 hextekens als `Sensitive[String]` via beveiligde Hiera-data. De ingeschakelde API's gebruiken dit token en zijn op de host alleen via loopback bereikbaar. Met `server_name` en de TLS-certificaatpaden publiceert de wrapper via `docker::compose::proxy` en `docker::proxy`; declareer daarvoor eerst `nginx`. Alleen ingeschakelde diensten krijgen `/llm/v1/` of `/stt/v1/`. De proxy behoudt de Authorization-header en geeft voor andere applicatiepaden, waaronder `/invocations` en `/stt/invocations`, 404. Zonder `server_name` wordt geen proxy ingericht. De consumer beheert DNS, certificaatbestanden en firewalltoegang.
+Lever één willekeurig token van minimaal 64 hextekens als `Sensitive[String]` via beveiligde Hiera-data. De ingeschakelde API's gebruiken dit token en zijn op de host alleen via loopback bereikbaar. Met `server_name` en de TLS-certificaatpaden publiceert de wrapper via `docker::compose::proxy` en `docker::proxy`; declareer daarvoor eerst `nginx`. Alleen ingeschakelde diensten krijgen `/llm/v1/` of `/stt/v1/`. De proxy behoudt de Authorization-header en geeft voor andere applicatiepaden, waaronder `/invocations` en `/stt/invocations`, 404. Zonder `server_name` wordt geen proxy ingericht. De consumer beheert DNS, certificaatbestanden en firewalltoegang.
 
 IP-filtering is optioneel: zonder `whitelist_ips` voegt deze resource geen toegangsregels toe. Geef toegestane adressen expliciet op als je clients wilt beperken; `[]` weigert alle API-clients. Andere centraal beheerde Nginx- en firewallregels blijven gelden. De API-sleutel blijft ook zonder IP-filtering verplicht.
 
@@ -539,9 +539,7 @@ Controleer vooraf je hersteltoegang met een werkend beheerdersaccount. Via `/log
 
 ##### Talk-opnamen transcriberen en samenvatten
 
-Het [Nextcloud-scenario](examples/docker.pp) koppelt Nextcloud 35 en Talk 35 met `integration_openai` 5.0.0 aan de twee Spark-API's. Gebruik een werkende AIO Talk-opnameserver en test eerst beide HTTPS-routes vanuit de Nextcloud-container. Controleer de versies bij een update; oudere Talk-versies gebruiken een ander taaktype voor samenvattingen. De wrapper werkt apps niet automatisch bij.
-
-Gebruik [`docker::nextcloud::integration_openai`](docker/manifests/nextcloud/integration_openai.pp) bij je bestaande AIO-deployment en gebruik dezelfde secretlookup als op Spark. De class beheert de app, de opgegeven tekst- en transcriptie-instellingen en beide API-sleutels met Nextclouds native sensitive- en lazy-vlaggen. Declareer daarnaast niet zelf dezelfde `docker::nextcloud::app`-resource. Het voorbeeld toont beide endpoints en modelnamen; de [Puppet Strings](docker/manifests/nextcloud/integration_openai.pp) beschrijven de parameters en wat weglaten of leegmaken betekent. Een bestaande persoonlijke integratiesleutel kan de beheerderssleutel voor tekstaanvragen vervangen; controleer die bij gebruikersgebonden authenticatiefouten. Voor deze integratie hoef je `allow_local_remote_servers` niet globaal in te schakelen.
+Het [Nextcloud-scenario](examples/docker.pp#L269) gebruikt Nextcloud 35 en Talk 35 met een AIO Talk-opnameserver. Puppet installeert en activeert `integration_openai` via [`docker::nextcloud::app`](docker/manifests/nextcloud/app.pp). Stel de AI-diensten zelf in Nextcloud in. Kies in AI-beheer een transcriptieprovider voor `core:audio2text` en een tekstprovider voor `core:text2text`.
 
 Activeer transcriptie en samenvatting met `talk_call_recording_transcription => true` en `talk_call_recording_summary => true` in je `docker::nextcloud`-declaratie. Met `undef` blijven de bestaande Talk-instellingen behouden; de [Nextcloud Strings](docker/manifests/nextcloud.pp) beschrijven de voorwaarden.
 
@@ -549,13 +547,9 @@ Geef de Nederlandse verslaginstructie door met `talk_call_recording_summary_prom
 
 > Maak een Nederlands vergaderverslag op basis van uitsluitend het transcript. Gebruik de koppen Samenvatting, Besluiten, Actiepunten en Openstaande vragen. Vermeld bij een actiepunt alleen een eigenaar of deadline als die expliciet uit het transcript blijkt. Schrijf anders “niet genoemd”. Verzin geen namen, besluiten of afspraken. Markeer onduidelijke passages als onzeker. Houd het verslag beknopt en behoud belangrijke nuances.
 
-Controleer in AI-beheer dat `core:audio2text` de provider `integration_openai-audio2text` gebruikt en `core:text2text` de provider `integration_openai-text2text`. Bij één geschikte provider is doorgaans geen keuze nodig. Activeer eerder uitgeschakelde taaktypen gericht; vervang geen volledige voorkeuren-JSON. Alleen `core:text2text:summary` configureren volstaat niet voor deze Talk-versie.
+AIO beheert de ingebouwde `taskprocessing-worker` naast cron. Controleer met een echte Talk-opname of de transcriptie en het verslag beschikbaar komen voor de opname-eigenaar.
 
-AIO beheert de ingebouwde `taskprocessing-worker` naast cron. Voeg geen extra hostworker toe. Controleer bij een AIO-image met dinit de dienst met `docker exec nextcloud-aio-nextcloud dinitctl --system status taskprocessing-worker`. Controleer voor grote opnamen ook de effectieve CLI-PHP-geheugenlimiet: de integratie leest het opnamebestand volledig in. Pas bij een aangetoond tekort de bestaande AIO-instelling `NEXTCLOUD_MEMORY_LIMIT` aan; een aparte worker met andere PHP-vlaggen is daarvoor niet nodig.
-
-Test de volledige keten met een echte Talk-MP4: de integratie verstuurt die als multipart-bestand `file.mp3`, met model `whisper-1` en `response_format=verbose_json`. Controleer eerst audio-imports en MP4-decodering in de STT-image, daarna het transcript en het Nederlandse verslag bij de opname-eigenaar. Test zowel een opname langer dan tien minuten en groter dan 25 MiB als de langste gebruikelijke vergadering. Uploadlimiet, PHP-geheugen, decodebuffer, verwerkingstimeout en LLM-context moeten allemaal passen; Talk geeft het volledige transcript als één teksttaak door. Kijk het verslag inhoudelijk na en controleer daarna een tweede Puppet-run, noop en normale herstarts.
-
-Zet voor terugzetten `talk_call_recording_transcription` en `talk_call_recording_summary` op `false` en laat bestaande AI-taken afronden vóór je de backend terugzet. Laat de gedeelde AIO-worker actief. Alleen de appresource weglaten herstelt eerdere instellingen niet; `ensure => false` verwijdert de app en kan appdata verwijderen.
+Zet voor terugzetten `talk_call_recording_transcription` en `talk_call_recording_summary` op `false` en laat bestaande AI-taken afronden vóór je de backend terugzet. Laat de gedeelde AIO-worker actief.
 
 ##### AIO-back-ups
 
@@ -581,7 +575,7 @@ Verwijder een store pas nadat je de data hebt gemigreerd en opslagselecties en g
 
 #### GitLab Runner
 
-Gebruik het [Runner-scenario](examples/docker.pp#L405) op een aparte host of VM voor vertrouwde builds. De manager heeft via de Docker-socket vergaande hosttoegang. Nieuwe automatische registraties geven jobs geen socket of runnerconfiguratie en activeren geen privileged mode. Controleer bij bestaande registraties zelf de executorinstellingen: Puppet beheert de inhoud van `config.toml` niet.
+Gebruik het [Runner-scenario](examples/docker.pp#L367) op een aparte host of VM voor vertrouwde builds. De manager heeft via de Docker-socket vergaande hosttoegang. Nieuwe automatische registraties geven jobs geen socket of runnerconfiguratie en activeren geen privileged mode. Controleer bij bestaande registraties zelf de executorinstellingen: Puppet beheert de inhoud van `config.toml` niet.
 
 Beperk welke projecten de runner mogen gebruiken. De vaste jobpolicy `if-not-present` kan gecachte private images zonder nieuwe registry-autorisatie hergebruiken en houdt veranderlijke tags niet vanzelf actueel.
 

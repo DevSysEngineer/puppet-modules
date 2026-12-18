@@ -288,7 +288,6 @@ node 'nextcloud.example.org' {
 
   # Share the names used by related resources and their dependencies.
   $nextcloud_aio_name = 'nextcloud-aio'
-  $nextcloud_aio_talk_call_recording_summary_name = 'nextcloud-aio_talk_call_recording_summary'
   $server1_s3 = 'server1'
   $server2_s3 = 'server2'
 
@@ -330,48 +329,11 @@ node 'nextcloud.example.org' {
     compose_name => $nextcloud_aio_name,
   }
 
-  # Nextcloud 35 / Talk 35 with integration_openai 5.0.0 and a working AIO Talk recording server.
-  # Deploy and test the Spark APIs first; cross-host readiness cannot be expressed with catalog dependencies.
-  # AIO supplies taskprocessing-worker; do not create a second host worker.
-  $completion_limit = 4096
-  $ai_api_key = lookup('profile::nextcloud_ai::api_key', Sensitive[String])
-
-  # Both Spark endpoints share this deployment's key; the app wrapper handles storage and native secret flags.
-  class { 'docker::nextcloud::integration_openai':
-    compose_name                    => $nextcloud_aio_name,
-    api_key                         => $ai_api_key,
-    chat_endpoint_enabled           => true,
-    default_completion_model_id     => 'nextcloud-verslag',
-    default_stt_model_id            => 'whisper-1',
-    llm_extra_params                => {
-      'chat_template_kwargs' => { 'enable_thinking' => false },
-      'temperature'          => 0.2,
-    },
-    llm_provider_enabled            => true,
-    max_tokens                      => $completion_limit,
-    request_timeout                 => 3600,
-    service_name                    => 'Spark verslag',
-    stt_api_key                     => $ai_api_key,
-    stt_provider_enabled            => true,
-    stt_request_timeout             => 3600,
-    stt_service_name                => 'Spark transcriptie',
-    stt_url                         => 'https://ai.example.org/stt/v1',
-    stt_use_basic_auth              => false,
-    url                             => 'https://ai.example.org/llm/v1',
-    use_basic_auth                  => false,
-    use_max_completion_tokens_param => false,
+  # Install and enable the AI integration. Administrators configure the services in Nextcloud.
+  docker::nextcloud::app { 'integration_openai':
+    ensure       => true,
+    compose_name => $nextcloud_aio_name,
   }
-
-  # Configure this deployment's AI provider and credentials before applying its Talk recording settings.
-  Class['docker::nextcloud::integration_openai']
-    -> Docker::Nextcloud::Occ[
-      $nextcloud_aio_talk_call_recording_summary_name,
-      "${nextcloud_aio_talk_call_recording_summary_name}_prompt",
-      "${nextcloud_aio_name}_talk_call_recording_transcription",
-    ]
-
-  # In AI administration select integration_openai-audio2text for core:audio2text and integration_openai-text2text for core:text2text.
-  # Preserve other provider preferences; enable a previously disabled task type explicitly instead of replacing preference JSON.
 
   # Register a path-style endpoint, preserving an explicit false option and fractional connection timeout.
   # Opt in to read-only HeadBucket monitoring; provision its permission and a host curl with certificate output.
