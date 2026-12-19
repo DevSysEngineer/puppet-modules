@@ -19,6 +19,10 @@ module ProjectTools
       def literal(node)
         node.value if %w[LiteralString QualifiedName].include?(kind(node))
       end
+
+      def variable(node)
+        node.expr.value if kind(node) == 'VariableExpression'
+      end
     end
   end
 end

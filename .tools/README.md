@@ -1036,13 +1036,13 @@ gem 'openvox', require: false
 gem 'json', '< 3', require: false
 gem 'syslog', '~> 0.4', platforms: :ruby, require: false
 
-gem 'project-tools-shared', '= 0.1.1', require: false
+gem 'project-tools-shared', '= 0.1.2', require: false
 gem 'lint-project', '= 0.2.0', require: false
 gem 'project-tools-dependencies', '= 0.1.0', require: false
 gem 'project-tools-syntax', '= 0.1.0', require: false
 gem 'project-tools-ruby-lint', '= 0.1.0', require: false
 gem 'project-tools-metadata', '= 0.1.0', require: false
-gem 'project-tools-secrets', '= 0.4.0', require: false
+gem 'project-tools-secrets', '= 0.4.1', require: false
 ```
 
 Installeer uitsluitend shared en de gekozen tools. Voor parservalidatie en dependencycontrole is `lint-project` niet nodig. Richt per gekozen tool het [lintprofiel](lint/puppet/README.md#eigen-lintconfiguratie), [Ruby-profiel](lint/ruby/README.md#ruby-controleren-in-een-ander-project) en de [eigen metadataconfiguratie](metadata/README.md) in. Controleer pakketupdates met de eigen volledige lintscan, parservalidatie, dependencycontrole en toepasselijke Ruby- en tooltests. `bundle info --path` toont de werkelijk gebruikte gem; bronbestanden buiten het pakket zijn geen vervanging voor ontbrekende distributie-inhoud. De tijdelijke `.gem`-bestanden mogen na installatie weg; bewaar uitgaven via een goedgekeurde distributieroute.

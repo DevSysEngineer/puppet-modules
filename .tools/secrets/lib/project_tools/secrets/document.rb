@@ -54,17 +54,18 @@ module ProjectTools
       def redact(first, last, rule, replacement = '[REDACTED]', value: nil)
         finding(rule, first, 'value')
         parts = ruby_containers&.parts(first, last)
-        return redact_members(parts) if parts
+        return protect(first, last, replacement, value: value || text[first...last]) unless parts
 
-        @spans << [first, last, replacement]
-        @values << (value || text[first...last])
+        parts.each do |member|
+          protect(member[:first], member[:last], ruby_containers.replacement(member),
+                  value: ruby_containers.value(member))
+        end
       end
 
-      def redact_members(parts)
-        parts.each do |member|
-          @spans << [member[:first], member[:last], ruby_containers.replacement(member)]
-          @values << ruby_containers.value(member)
-        end
+      # Some source values must stay masked even when the Puppet policy accepts them.
+      def protect(first, last, replacement, value:)
+        @spans << [first, last, replacement]
+        @values << value
       end
 
       def ruby_containers

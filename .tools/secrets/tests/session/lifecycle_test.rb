@@ -4,6 +4,48 @@ require_relative '../session_helper'
 
 # Complete document rewrites and policy checks.
 class SecretsSessionTest < SecretsSessionTestCase
+  def test_indirect_lookup_survives_an_independent_edit
+    source = fixture('indirect_lookup.pp')
+    file = write('example.pp', source)
+    prepare(['example.pp'])
+    refute_includes analysis('example.pp'), 'example::embedding_api_key'
+    edit('example.pp', analysis('example.pp').sub('896', '1500'))
+    apply('write' => ['example.pp'])
+    assert_applied
+    assert_source(file, source.sub('896', '1500'))
+    assert_lookup_review
+  end
+
+  def assert_lookup_review
+    expected = [{ 'id' => marker_id('example.pp'), 'action' => 'preserved', 'file' => 'example.pp' }]
+    assert_equal expected, @result['integrity']
+    call_session('diff', '--session', @session)
+    assert_reviewed
+    assert_equal expected, @result['integrity']
+    assert_includes @result['diff'], '1500'
+    refute_includes @result['diff'], 'example::embedding_api_key'
+    call_session('close', '--session', @session)
+    assert_equal 'closed', @result['status']
+  end
+
+  def test_both_marker_integrity_and_restored_lookup_are_required
+    source = fixture('indirect_lookup.pp')
+    file = write('example.pp', source)
+    prepare(['example.pp'])
+    original = analysis('example.pp')
+    occurrence = marker('example.pp')
+    assert_lookup_refused("#{original}# #{occurrence}", 'duplicate_marker')
+    assert_lookup_refused("#{original}# #{occurrence.chop}", 'damaged_marker')
+    assert_lookup_refused(original.sub('lookup(', 'other('), 'puppet_policy_rejected')
+    assert_source(file, source)
+  end
+
+  def assert_lookup_refused(text, error)
+    edit('example.pp', text)
+    apply('write' => ['example.pp'])
+    assert_equal [error], @result['errors']
+  end
+
   def test_full_yaml_rewrite_preserves_original_literal_and_changes_ordinary_content
     original = "password: '#{@value}'\nordinary: before\n"
     file = write('data/common.yaml', original)

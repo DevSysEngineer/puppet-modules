@@ -2,7 +2,7 @@
 
 Gem::Specification.new do |spec|
   spec.name = 'project-tools-secrets'
-  spec.version = '0.4.0'
+  spec.version = '0.4.1'
   spec.summary = 'Local sensitive-data inspection, editable analysis and controlled source restoration'
   spec.authors = ['Puppet modules maintainers']
   spec.license = 'Apache-2.0'

@@ -77,6 +77,18 @@ class ExternalSecretsTest < ExternalSecretsTestCase
     assert_includes @output, 'puppet_hardcoded_value'
   end
 
+  def test_installed_scanner_recognizes_indirect_hiera_keys
+    configure_puppet
+    source = File.read(File.expand_path('../fixtures/indirect_lookup.pp', __dir__))
+    write('example.pp', source)
+    run_success('bundle', 'exec', 'project-tools-secrets', '--puppet', '--json', 'example.pp')
+    assert_equal 'no_findings', JSON.parse(@output)['status']
+    write('example.pp', source.sub('example::embedding_api_key', 'synthetic-only'))
+    command('bundle', 'exec', 'project-tools-secrets', '--puppet', '--json', 'example.pp')
+    assert_equal 1, @status.exitstatus
+    refute_includes @output + @errors, 'synthetic-only'
+  end
+
   def configure_puppet
     write('Gemfile', "#{read('Gemfile')}#{runtime_dependency}\n")
     run_success('bundle', 'install', '--local')

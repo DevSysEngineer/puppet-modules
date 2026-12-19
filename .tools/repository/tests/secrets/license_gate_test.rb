@@ -21,7 +21,7 @@ class SecretsLicenseGateTest < Minitest::Test
   def write_bundle
     write('Gemfile', <<~RUBY)
       source 'https://rubygems.org'
-      gem 'project-tools-secrets', '= 0.4.0'
+      gem 'project-tools-secrets', '= 0.4.1'
       #{runtime_dependency}
       gem 'rake'
     RUBY

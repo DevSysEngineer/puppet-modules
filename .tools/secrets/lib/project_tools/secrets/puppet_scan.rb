@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'puppet_values'
+require_relative 'puppet_lookup_keys'
 require_relative 'context'
 
 module ProjectTools
@@ -20,6 +21,7 @@ module ProjectTools
       def scan
         require 'project_tools/shared/puppet_runtime'
         tree = Shared::PuppetRuntime.parser.parse_string(@document.text, 'input.pp')
+        @lookup_keys = PuppetLookupKeys.new(tree)
         tree._pcore_all_contents([]) { |node| inspect_node(node) }
       rescue LoadError, Shared::PuppetRuntime::Error
         @document.error('puppet_parser_unavailable')
@@ -59,8 +61,7 @@ module ProjectTools
       end
 
       def assignment(node)
-        left = node.left_expr
-        inspect_named(left.expr.value, node.right_expr) if kind(left) == 'VariableExpression'
+        inspect_named(variable(node.left_expr), node.right_expr)
       end
 
       def parameter(node)
@@ -71,8 +72,12 @@ module ProjectTools
 
       def inspect_named(name, node)
         return unless sensitive?(name) && node
-
         return if contextual_reference?(name, node)
+
+        if @lookup_keys.include?(node)
+          @document.protect(node.offset, node.offset + node.length, "'[REDACTED]'", value: node.value)
+          return
+        end
 
         @values.inspect_value(node)
       end

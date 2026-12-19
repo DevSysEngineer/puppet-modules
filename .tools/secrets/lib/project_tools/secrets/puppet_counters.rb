@@ -85,10 +85,6 @@ module ProjectTools
         kind(node) == 'BlockExpression' ? unwrap(node.statements.last) : node
       end
 
-      def variable(node)
-        node.expr.value if kind(node) == 'VariableExpression'
-      end
-
       def one?(node)
         kind(node) == 'LiteralInteger' && node.value == 1
       end
